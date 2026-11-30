@@ -11,6 +11,7 @@ if (-not $Raiz) {
     $cand = Get-ChildItem -LiteralPath $parent -Directory | Where-Object { $_.Name -match '^CERTIFICADOS' } | Select-Object -First 1
     if ($cand) { $Raiz = $cand.FullName } else { throw "No se encontro carpeta CERTIFICADOS en $parent" }
 }
+$Raiz = (Get-Item -LiteralPath $Raiz).FullName.TrimEnd('\')
 $Mes = $Mes.ToUpperInvariant()
 $csvPath = Join-Path $outDir ("inventario-{0}-{1}.csv" -f $Mes.ToLowerInvariant(), $Anio)
 
@@ -22,7 +23,7 @@ function Get-MonthFromName([string]$name) {
     return 'UNKNOWN'
 }
 
-$files = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File |
+$files = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object {
         $_.Directory.Name -eq "$Anio" -and
         $_.Extension -match '^\.docx?$' -and
@@ -32,6 +33,13 @@ $files = @(Get-ChildItem -LiteralPath $Raiz -Recurse -File |
 
 Write-Host ("Archivos de {0} {1} encontrados: {2}" -f $Mes, $Anio, $files.Count)
 
+if ($files.Count -eq 0) {
+    if (Test-Path -LiteralPath $csvPath) {
+        Remove-Item -LiteralPath $csvPath -Force -ErrorAction SilentlyContinue
+    }
+    return
+}
+
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false
 $word.DisplayAlerts = 0
@@ -40,8 +48,10 @@ try {
     $word.Options.CheckGrammarAsYouType = $false
     $word.Options.Pagination = $false
 } catch {}
+
 $rows = @()
 $folioRx = 'FOLIO\s*N[^\d\s]{0,2}\s*[:\-]?\s*([0-9][0-9\.]*)'
+$labelRx = '((?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)\s*/\s*20\d{2})'
 
 try {
     $i = 0
@@ -54,25 +64,30 @@ try {
         $folioRaw = ''; $folioNum = ''; $desde = ''; $hasta = ''; $mesLabel = ''; $err = ''
         try {
             $doc = $word.Documents.Open($f.FullName, $false, $true, $false)
-            $t = $doc.Content.Text -replace "`r", ' ' -replace "`n", ' ' -replace "`t", ' '
+            $t = $doc.Content.Text -replace "[`r`n`t`a]", ' '
             $t = [regex]::Replace($t, '\s+', ' ')
 
             $extra = ''
-            try { foreach ($sr in $doc.StoryRanges) { $r = $sr; while ($r) { $extra += ' ' + $r.Text; $r = $r.NextStoryRange } } } catch {}
+            try { foreach ($sr in $doc.StoryRanges) { $r = $sr; while ($r) { if ($r.StoryType -ne 1) { $extra += ' ' + $r.Text }; $r = $r.NextStoryRange } } } catch {}
             try { foreach ($sh in $doc.Shapes) { try { $extra += ' ' + $sh.TextFrame.TextRange.Text } catch {} } } catch {}
-            $extra = [regex]::Replace($extra, '\s+', ' ')
+            $extra = [regex]::Replace(($extra -replace "[`r`n`t`a]", ' '), '\s+', ' ')
+            $all = "$t $extra"
 
             if ($t -match $folioRx) { $folioRaw = $Matches[1].TrimEnd('.') }
             elseif ($extra -match $folioRx) { $folioRaw = $Matches[1].TrimEnd('.') }
             if ($folioRaw) { $folioNum = ($folioRaw -replace '\.', '') }
 
-            if ($t -match 'Desde\s+el(.{0,80}?202[0-9])') { $desde = $Matches[0].Trim() }
-            if ($t -match 'Hasta\s+el(.{0,80}?202[0-9])') { $hasta = $Matches[0].Trim() }
-            if ($t -match ("({0}\s*/\s*{1})" -f $Mes, $Anio)) { $mesLabel = $Matches[1] }
+            if ($all -match 'Desde\s+el(.{0,80}?20\d{2})') { $desde = $Matches[0].Trim() }
+            if ($all -match 'Hasta\s+el(.{0,80}?20\d{2})') { $hasta = $Matches[0].Trim() }
+            if ($all -match ("({0}\s*/\s*{1})" -f $Mes, $Anio)) { $mesLabel = $Matches[1] }
+            elseif ($all -match $labelRx) { $mesLabel = $Matches[1] }
         } catch {
             $err = $_.Exception.Message
         } finally {
-            if ($doc) { $doc.Close([ref]$false) }
+            if ($doc) {
+                try { $doc.Close([ref]$false) } catch {}
+                try { [System.Runtime.Interopservices.Marshal]::ReleaseComObject($doc) | Out-Null } catch {}
+            }
         }
 
         $rows += [pscustomobject]@{
@@ -88,8 +103,8 @@ try {
         }
     }
 } finally {
-    $word.Quit()
-    [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null
+    try { $word.Quit() } catch {}
+    try { [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null } catch {}
     [GC]::Collect()
     [GC]::WaitForPendingFinalizers()
 }

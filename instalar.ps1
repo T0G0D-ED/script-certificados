@@ -9,10 +9,10 @@ Write-Host "=====================================================" -ForegroundCo
 
 $desktop = [Environment]::GetFolderPath('Desktop')
 $installDir = Join-Path $desktop 'Generador-Certificados'
-$zipUrl = 'https://github.com/T0G0D-ED/script-certificados/releases/download/v1.0.0/Generador-Certificados-App.zip'
+$zipUrl = 'https://github.com/T0G0D-ED/script-certificados/releases/latest/download/Generador-Certificados-App.zip'
 $tempZip = Join-Path $env:TEMP ("Generador-Certificados-" + [guid]::NewGuid().ToString('N') + ".zip")
 
-Write-Host "1. Descargando aplicacion desde GitHub..."
+Write-Host "1. Descargando ultima version desde GitHub..."
 Invoke-WebRequest -Uri $zipUrl -OutFile $tempZip -UseBasicParsing
 Unblock-File -LiteralPath $tempZip -ErrorAction SilentlyContinue
 
@@ -63,4 +63,4 @@ Write-Host "INSTALACION COMPLETADA CON EXITO!" -ForegroundColor Green
 Write-Host "- Se creo el icono 'Generador de Certificados' en su Escritorio." -ForegroundColor Green
 Write-Host "- Abriendo la aplicacion..." -ForegroundColor Yellow
 
-& $psSigned -Sta -NoProfile -ExecutionPolicy Bypass -File $appScript
+Start-Process -FilePath $psSigned -ArgumentList "-Sta -NoProfile -ExecutionPolicy Bypass -File `"$appScript`"" -WorkingDirectory $installDir

@@ -19,6 +19,7 @@ if (-not $Raiz) {
     $cand = Get-ChildItem -LiteralPath $proj -Directory | Where-Object { $_.Name -match '^CERTIFICADOS' } | Select-Object -First 1
     $Raiz = if ($cand) { $cand.FullName } else { Join-Path $proj 'CERTIFICADOS DICIEMBRE 2026' }
 }
+$Raiz = (Get-Item -LiteralPath $Raiz).FullName.TrimEnd('\')
 
 $meses = @('ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE')
 function Format-Folio([int]$n) {
@@ -43,6 +44,9 @@ if (-not (Test-Path -LiteralPath $invPath)) {
     & (Join-Path $tools 'extraer-mes.ps1') -Mes $MesBase -Anio $AnioBase -Raiz $Raiz | Out-Null
 }
 $invRows = if (Test-Path -LiteralPath $invPath) { @(Import-Csv -LiteralPath $invPath) } else { @() }
+foreach ($r in $invRows) {
+    if ($r.Rel) { $r.Path = Join-Path $Raiz $r.Rel.TrimStart('\') }
+}
 $nums = @($invRows | Where-Object { $_.FolioNum -match '^\d+$' } | ForEach-Object { [int]$_.FolioNum })
 $maxFolio = if ($nums.Count -gt 0) { ($nums | Measure-Object -Maximum).Maximum } else { 37800 }
 
@@ -81,24 +85,21 @@ if ($Modo -eq 'Empresa') {
     New-Item -ItemType Directory -Path $targetBaseDir -Force | Out-Null
 }
 
-# Crear carpetas de anio (2026 y AnioBase)
-foreach ($y in (@(2026, $AnioBase) | Select-Object -Unique)) {
-    $yd = Join-Path $targetBaseDir "$y"
-    if (-not (Test-Path -LiteralPath $yd)) { New-Item -ItemType Directory -Path $yd -Force | Out-Null }
-}
+# Crear carpeta de anio correspondiente
 $yearDir = Join-Path $targetBaseDir "$AnioBase"
+if (-not (Test-Path -LiteralPath $yearDir)) { New-Item -ItemType Directory -Path $yearDir -Force | Out-Null }
 
 # Elegir documento plantilla: primero buscar un .doc del mismo mes dentro de la misma empresa, si no usar 41 AGR EL BOSQUE o el ultimo del inventario
 $templateRow = $null
 if ($Modo -eq 'Sucursal') {
     $empPrefix = '\' + $CarpetaEmpresa.Trim() + '\'
-    $templateRow = $invRows | Where-Object { $_.Rel.StartsWith($empPrefix, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+    $templateRow = $invRows | Where-Object { $_.Rel.StartsWith($empPrefix, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $_.Path) } | Select-Object -First 1
 }
 if (-not $templateRow) {
-    $templateRow = $invRows | Where-Object { $_.Rel -match '41 AGR EL BOSQUE' } | Select-Object -First 1
+    $templateRow = $invRows | Where-Object { $_.Rel -match '41 AGR EL BOSQUE' -and (Test-Path -LiteralPath $_.Path) } | Select-Object -First 1
 }
-if (-not $templateRow -and $invRows.Count -gt 0) {
-    $templateRow = $invRows[-1]
+if (-not $templateRow) {
+    $templateRow = $invRows | Where-Object { Test-Path -LiteralPath $_.Path } | Select-Object -Last 1
 }
 if (-not $templateRow -or -not (Test-Path -LiteralPath $templateRow.Path)) {
     throw "No se encontro un documento base en $MesBase $AnioBase para usar como plantilla."
@@ -115,25 +116,32 @@ $newFilePath = Join-Path $yearDir $newFileName
 
 Copy-Item -LiteralPath $templateRow.Path -Destination $newFilePath -Force
 
-# 3. Actualizar Folio, Inmueble, Direccion, Comuna y Fechas en Word
+# 3. Actualizar Folio, Inmueble, Direccion y Comuna en Word
 $rxFolio = 'FOLIO\s*N[^\d\s]{0,2}\s*[:\-]?\s*(?<f>[0-9][0-9\.]*)'
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false
 $word.DisplayAlerts = 0
 try {
+    $word.Options.CheckSpellingAsYouType = $false
+    $word.Options.CheckGrammarAsYouType = $false
+    $word.Options.Pagination = $false
+} catch {}
+
+try {
     $doc = $word.Documents.Open($newFilePath, $false, $false, $false)
     try {
+        $folioUpdated = $false
         foreach ($para in $doc.Paragraphs) {
             $txt = $para.Range.Text
-            # Actualizar Folio
+            # Actualizar Folio en cuerpo
             if ($txt -match $rxFolio) {
-                $oldF = $Matches['f']
+                $oldF = $Matches['f'].TrimEnd('.')
                 $f = $para.Range.Find
                 $f.ClearFormatting() | Out-Null; $f.Replacement.ClearFormatting() | Out-Null
-                [void]$f.Execute($oldF, $true, $false, $false, $false, $false, $true, 0, $false, $FolioInicial, 1)
+                if ($f.Execute($oldF, $true, $false, $false, $false, $false, $true, 0, $false, $FolioInicial, 1)) { $folioUpdated = $true }
             }
             # Actualizar INMUEBLE TRATADO conservando la etiqueta MES / ANIO
-            if ($Inmueble.Trim() -and $txt -match 'INMUEBLE\s+TRATADO\s*:\s*(?<val>.+?)(?<tail>\s+' + $MesBase + '\s*/\s*' + $AnioBase + '|$)') {
+            if ($Inmueble.Trim() -and $txt -match 'INMUEBLE\s+TRATADO\s*:\s*(?<val>.+?)(?<tail>\s+(?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE)\s*/\s*20\d{2}|$)') {
                 $oldVal = $Matches['val'].Trim()
                 if ($oldVal) {
                     $f = $para.Range.Find
@@ -161,13 +169,30 @@ try {
                 }
             }
         }
+        # Folio en encabezados/pies si no estaba en el cuerpo
+        if (-not $folioUpdated) {
+            foreach ($sr in $doc.StoryRanges) {
+                $r = $sr
+                while ($r) {
+                    if ($r.StoryType -ne 1 -and $r.Text -match $rxFolio) {
+                        $oldF = $Matches['f'].TrimEnd('.')
+                        $rr = $r.Duplicate
+                        $f = $rr.Find
+                        $f.ClearFormatting() | Out-Null; $f.Replacement.ClearFormatting() | Out-Null
+                        [void]$f.Execute($oldF, $true, $false, $false, $false, $false, $true, 0, $false, $FolioInicial, 1)
+                    }
+                    $r = $r.NextStoryRange
+                }
+            }
+        }
         $doc.Save()
     } finally {
-        $doc.Close([ref]$false)
+        try { $doc.Close([ref]$false) } catch {}
+        try { [System.Runtime.Interopservices.Marshal]::ReleaseComObject($doc) | Out-Null } catch {}
     }
 } finally {
-    $word.Quit()
-    [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null
+    try { $word.Quit() } catch {}
+    try { [System.Runtime.Interopservices.Marshal]::ReleaseComObject($word) | Out-Null } catch {}
     [GC]::Collect(); [GC]::WaitForPendingFinalizers()
 }
 
