@@ -15,6 +15,7 @@ $proj = Split-Path $tools -Parent
 $configFile = Join-Path $tools 'ruta-certificados.txt'
 $myCfgPath = Join-Path $tools 'mi-config.json'
 $respaldoScript = Join-Path $tools 'respaldo-drive-correo.ps1'
+$actualizadorScript = Join-Path $tools 'actualizador.ps1'
 
 $meses = @('ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE')
 $script:raiz = ''
@@ -23,6 +24,7 @@ $script:allGridItems = @()
 $script:lastTimeText = 'Sin ejecutar'
 $script:darkMode = $false
 $script:currentView = 'Certificados'
+$script:pendingUpdate = $null
 
 function Get-UiConfig() {
     $def = [ordered]@{
@@ -533,43 +535,90 @@ $sidebar.Controls.Add($btnQuickBackup)
 
 # Controles inferiores del Sidebar
 $pnlSideBottom = New-Object System.Windows.Forms.Panel
-$pnlSideBottom.Dock = 'Bottom'; $pnlSideBottom.Height = 165
+$pnlSideBottom.Dock = 'Bottom'; $pnlSideBottom.Height = 205
 $pnlSideBottom.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
 $sidebar.Controls.Add($pnlSideBottom)
 
-$btnSideCarpeta = New-NavButton 'Abrir Carpeta Local' 10
+$btnSideCarpeta = New-NavButton 'Abrir Carpeta Local' 8
 $btnSideCarpeta.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$btnSideCarpeta.Height = 38
+$btnSideCarpeta.Height = 36
 $pnlSideBottom.Controls.Add($btnSideCarpeta)
 
-$btnSideCambiar = New-NavButton 'Cambiar Carpeta...' 52
+$btnSideCambiar = New-NavButton 'Cambiar Carpeta...' 48
 $btnSideCambiar.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$btnSideCambiar.Height = 38
+$btnSideCambiar.Height = 36
 $pnlSideBottom.Controls.Add($btnSideCambiar)
 
-$btnTheme = New-NavButton 'Tema Oscuro' 94
+$btnCheckUpdate = New-NavButton 'Buscar actualizaciones' 88
+$btnCheckUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$btnCheckUpdate.Height = 36
+$pnlSideBottom.Controls.Add($btnCheckUpdate)
+
+$btnTheme = New-NavButton 'Tema Oscuro' 128
 $btnTheme.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnTheme.Height = 38
+$btnTheme.Height = 36
 $pnlSideBottom.Controls.Add($btnTheme)
 
 $lblSideFolder = New-Object System.Windows.Forms.Label
 $lblSideFolder.Text = 'Sin carpeta'
 $lblSideFolder.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
 $lblSideFolder.ForeColor = [System.Drawing.Color]::FromArgb(100, 116, 139)
-$lblSideFolder.Location = New-Object System.Drawing.Point(16, 138); $lblSideFolder.Size = New-Object System.Drawing.Size(200, 20)
+$lblSideFolder.Location = New-Object System.Drawing.Point(16, 174); $lblSideFolder.Size = New-Object System.Drawing.Size(200, 20)
 $pnlSideBottom.Controls.Add($lblSideFolder)
 
 # -------- CONTENEDOR PRINCIPAL DERECHO --------
 $mainContainer = New-Object System.Windows.Forms.Panel
 $mainContainer.Dock = 'Fill'
-$mainContainer.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
+$mainContainer.Padding = New-Object System.Windows.Forms.Padding(18, 12, 18, 14)
 $form.Controls.Add($mainContainer)
 $mainContainer.BringToFront()
+
+# Banner discreto de actualizaciones (Modo A)
+$pnlUpdateBanner = New-Object System.Windows.Forms.Panel
+$pnlUpdateBanner.Dock = 'Top'; $pnlUpdateBanner.Height = 44
+$pnlUpdateBanner.Padding = New-Object System.Windows.Forms.Padding(12, 6, 8, 6)
+$pnlUpdateBanner.Visible = $false
+$mainContainer.Controls.Add($pnlUpdateBanner)
+
+$btnDismissUpdate = New-Object System.Windows.Forms.Button
+$btnDismissUpdate.Text = 'X'; $btnDismissUpdate.Dock = 'Right'; $btnDismissUpdate.Width = 30
+$btnDismissUpdate.FlatStyle = 'Flat'; $btnDismissUpdate.FlatAppearance.BorderSize = 0
+$btnDismissUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnDismissUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnDismissUpdate)
+
+$btnViewUpdate = New-Object System.Windows.Forms.Button
+$btnViewUpdate.Text = 'Ver cambios'; $btnViewUpdate.Dock = 'Right'; $btnViewUpdate.Width = 104
+$btnViewUpdate.FlatStyle = 'Flat'; $btnViewUpdate.FlatAppearance.BorderSize = 1
+$btnViewUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnViewUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnViewUpdate)
+
+$btnDoUpdate = New-Object System.Windows.Forms.Button
+$btnDoUpdate.Text = 'Actualizar ahora'; $btnDoUpdate.Dock = 'Right'; $btnDoUpdate.Width = 136
+$btnDoUpdate.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+$btnDoUpdate.ForeColor = [System.Drawing.Color]::White
+$btnDoUpdate.FlatStyle = 'Flat'; $btnDoUpdate.FlatAppearance.BorderSize = 0
+$btnDoUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnDoUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnDoUpdate)
+
+$lblUpdateBanner = New-Object System.Windows.Forms.Label
+$lblUpdateBanner.Text = 'Nueva actualizacion disponible en GitHub (maxi-personal)'
+$lblUpdateBanner.Dock = 'Fill'; $lblUpdateBanner.TextAlign = 'MiddleLeft'
+$lblUpdateBanner.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$pnlUpdateBanner.Controls.Add($lblUpdateBanner)
+
+# Host de vistas para que el banner superior nunca se superponga
+$viewHost = New-Object System.Windows.Forms.Panel
+$viewHost.Dock = 'Fill'
+$mainContainer.Controls.Add($viewHost)
+$viewHost.BringToFront()
 
 # ==================== VISTA 1: CERTIFICADOS (DASHBOARD) ====================
 $viewCerts = New-Object System.Windows.Forms.Panel
 $viewCerts.Dock = 'Fill'
-$mainContainer.Controls.Add($viewCerts)
+$viewHost.Controls.Add($viewCerts)
 
 # Tarjetas KPI (4 tarjetas en una tabla responsiva)
 $kpiLayout = New-Object System.Windows.Forms.TableLayoutPanel
@@ -790,7 +839,7 @@ $grid.BringToFront()
 # ==================== VISTA 2: DRIVE Y CORREO (EXCLUSIVO MAXI) ====================
 $viewCloud = New-Object System.Windows.Forms.Panel
 $viewCloud.Dock = 'Fill'; $viewCloud.Visible = $false; $viewCloud.AutoScroll = $true
-$mainContainer.Controls.Add($viewCloud)
+$viewHost.Controls.Add($viewCloud)
 
 $lblCloudTitle = New-Object System.Windows.Forms.Label
 $lblCloudTitle.Text = 'Respaldo ZIP -> Google Drive (CERTIFICADOS PAPA) -> Correo'
@@ -915,7 +964,7 @@ $viewCloud.Controls.Add($txtCloudLog)
 # ==================== VISTA 3: EMPRESAS Y CARPETAS ====================
 $viewEmps = New-Object System.Windows.Forms.Panel
 $viewEmps.Dock = 'Fill'; $viewEmps.Visible = $false
-$mainContainer.Controls.Add($viewEmps)
+$viewHost.Controls.Add($viewEmps)
 
 $lblEmpsTitle = New-Object System.Windows.Forms.Label
 $lblEmpsTitle.Text = 'Gestion de Empresas, Sucursales y Carpetas'
@@ -955,9 +1004,16 @@ function Apply-Theme([bool]$dark) {
     $bgGridAlt = if ($dark) { [System.Drawing.Color]::FromArgb(36, 48, 68) } else { [System.Drawing.Color]::FromArgb(248, 250, 252) }
     $bgHdr  = if ($dark) { [System.Drawing.Color]::FromArgb(15, 23, 42) } else { [System.Drawing.Color]::FromArgb(226, 232, 240) }
 
-    $form.BackColor = $bgMain; $mainContainer.BackColor = $bgMain
+    $form.BackColor = $bgMain; $mainContainer.BackColor = $bgMain; $viewHost.BackColor = $bgMain
     $viewCerts.BackColor = $bgMain; $viewCloud.BackColor = $bgMain; $viewEmps.BackColor = $bgMain
     $pnlStatusBar.BackColor = $bgMain
+
+    $pnlUpdateBanner.BackColor = if ($dark) { [System.Drawing.Color]::FromArgb(30, 58, 138) } else { [System.Drawing.Color]::FromArgb(219, 234, 254) }
+    $lblUpdateBanner.ForeColor = if ($dark) { [System.Drawing.Color]::FromArgb(239, 246, 255) } else { [System.Drawing.Color]::FromArgb(30, 58, 138) }
+    $btnViewUpdate.BackColor = if ($dark) { [System.Drawing.Color]::FromArgb(30, 64, 175) } else { [System.Drawing.Color]::White }
+    $btnViewUpdate.ForeColor = if ($dark) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(30, 58, 138) }
+    $btnDismissUpdate.BackColor = $pnlUpdateBanner.BackColor
+    $btnDismissUpdate.ForeColor = $lblUpdateBanner.ForeColor
 
     foreach ($k in @($kpi1,$kpi2,$kpi3,$kpi4)) {
         $k.Card.BackColor = $bgCard
@@ -1568,6 +1624,99 @@ $btnRunCloud.Add_Click({
     }
 })
 
+# ==================== ACTUALIZACIONES (MODO A - BANNER DISCRETO) ====================
+function Show-UpdateBanner($updInfo) {
+    if (-not $updInfo -or -not $updInfo.Disponible) { return }
+    $script:pendingUpdate = $updInfo
+    $shortTitle = if ($updInfo.Titulo -and $updInfo.Titulo.Length -gt 64) { $updInfo.Titulo.Substring(0, 64) + '...' } else { $updInfo.Titulo }
+    $lblUpdateBanner.Text = "Nueva actualizacion en maxi-personal ($($updInfo.VersionRemota)): $shortTitle"
+    $pnlUpdateBanner.Visible = $true
+}
+
+function Start-BackgroundUpdateCheck([bool]$manual = $false) {
+    if (-not (Test-Path -LiteralPath $actualizadorScript)) { return }
+    if ($manual) { $btnCheckUpdate.Text = '   Buscando...'; $btnCheckUpdate.Enabled = $false }
+
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($scriptPath)
+        & $scriptPath -Accion Comprobar -Canal 'maxi-personal' -TimeoutSec 6
+    }).AddArgument($actualizadorScript)
+    $handle = $ps.BeginInvoke()
+
+    $tmr = New-Object System.Windows.Forms.Timer
+    $tmr.Interval = 350
+    $tmr.Tag = @{ PS = $ps; Handle = $handle; Manual = $manual }
+    $tmr.Add_Tick({
+        param($s, $e)
+        $st = $s.Tag
+        if (-not $st.Handle.IsCompleted) { return }
+        $s.Stop(); $s.Dispose()
+        $res = $null
+        try {
+            $out = $st.PS.EndInvoke($st.Handle)
+            if ($out -and $out.Count -gt 0) { $res = $out[$out.Count - 1] }
+        } catch {} finally { $st.PS.Dispose() }
+
+        if ($st.Manual) {
+            $btnCheckUpdate.Text = '   Buscar actualizaciones'
+            $btnCheckUpdate.Enabled = $true
+        }
+        if ($res -and $res.Disponible) {
+            Show-UpdateBanner $res
+        } elseif ($st.Manual) {
+            if ($res -and $res.Error) {
+                [System.Windows.Forms.MessageBox]::Show($form, "No se pudo consultar GitHub:`r`n$($res.Error)", 'Actualizaciones', 'OK', 'Warning') | Out-Null
+            } else {
+                $verLoc = if ($res) { $res.VersionLocal } else { 'actual' }
+                [System.Windows.Forms.MessageBox]::Show($form, "Tu version personal (maxi-personal) ya esta al dia ($verLoc).", 'Sin actualizaciones', 'OK', 'Information') | Out-Null
+            }
+        }
+    })
+    $tmr.Start()
+}
+
+$btnCheckUpdate.Add_Click({ Start-BackgroundUpdateCheck $true })
+$btnDismissUpdate.Add_Click({ $pnlUpdateBanner.Visible = $false })
+$btnViewUpdate.Add_Click({
+    $url = if ($script:pendingUpdate -and $script:pendingUpdate.HtmlUrl) { $script:pendingUpdate.HtmlUrl } else { 'https://github.com/T0G0D-ED/script-certificados/commits/maxi-personal' }
+    Start-Process $url
+})
+$btnDoUpdate.Add_Click({
+    if (-not $script:pendingUpdate) { return }
+    $u = $script:pendingUpdate
+    $modo = if ($u.Metodo -eq 'git') { 'git pull origin maxi-personal' } else { 'descarga directa desde GitHub (conservando tus datos y configuracion)' }
+    $ans = [System.Windows.Forms.MessageBox]::Show(
+        $form,
+        "¿Actualizar ahora a $($u.VersionRemota)?`r`n`r`nCambio: $($u.Titulo)`r`nMetodo: $modo`r`n`r`nTus certificados, inventarios y credenciales de Drive/Gmail NO se modificaran. La aplicacion se reiniciara al terminar.",
+        'Actualizar Aplicacion',
+        'YesNo',
+        'Question'
+    )
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    $btnDoUpdate.Enabled = $false; $btnDoUpdate.Text = 'Actualizando...'
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    [System.Windows.Forms.Application]::DoEvents()
+    try {
+        $r = & $actualizadorScript -Accion Aplicar -Canal 'maxi-personal'
+        if ($r.Actualizado) {
+            [System.Windows.Forms.MessageBox]::Show($form, "$($r.Mensaje)`r`nLa aplicacion se reiniciara ahora.", 'Actualizacion Completada', 'OK', 'Information') | Out-Null
+            $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            Start-Process -FilePath $psExe -ArgumentList "-Sta -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -WorkingDirectory $proj
+            $form.Close()
+        } else {
+            $pnlUpdateBanner.Visible = $false
+            [System.Windows.Forms.MessageBox]::Show($form, $r.Mensaje, 'Actualizaciones', 'OK', 'Information') | Out-Null
+        }
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show($form, "No se pudo completar la actualizacion:`r`n`r`n$($_.Exception.Message)", 'Error al Actualizar', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnDoUpdate.Enabled = $true; $btnDoUpdate.Text = 'Actualizar ahora'
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
 # ==================== INICIALIZACION ====================
 Apply-Theme $script:darkMode
 Switch-View 'Certificados'
@@ -1580,6 +1729,8 @@ $form.Add_Shown({
     $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
     $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
     [System.Windows.Forms.Application]::DoEvents()
+
+    Start-BackgroundUpdateCheck $false
 
     if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
         [System.Windows.Forms.MessageBox]::Show($form, "Bienvenido.`r`nSeleccione la carpeta donde tiene guardados sus certificados.", 'Seleccionar Carpeta', 'OK', 'Information') | Out-Null
