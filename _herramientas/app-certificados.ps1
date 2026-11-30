@@ -53,6 +53,16 @@ function Format-Folio([int]$n) {
     return $s.Insert($s.Length - 3, '.')
 }
 
+function Format-Duration([TimeSpan]$ts) {
+    $totalSec = [int][Math]::Round($ts.TotalSeconds)
+    if ($totalSec -lt 60) {
+        return "$totalSec seg"
+    }
+    $mins = [int][Math]::Floor($totalSec / 60)
+    $secs = $totalSec % 60
+    return "$mins min $secs seg"
+}
+
 function Get-NextMonth([string]$mes, [int]$anio) {
     $idx = [array]::IndexOf($meses, $mes.ToUpperInvariant())
     if ($idx -lt 0) { $idx = 0 }
@@ -806,19 +816,25 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
 
         $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
         Set-AllButtonsEnabled $false
+        $swRead = [System.Diagnostics.Stopwatch]::StartNew()
         Set-BusyBanner "Iniciando Microsoft Word para leer $($diskFiles.Count) documentos de $mOrig $aOrig..." 0 $diskFiles.Count
         try {
             $cb = {
                 param($idx, $tot, $rel)
                 $pct = [int](($idx / [double]$tot) * 100)
                 $shortName = Split-Path $rel -Leaf
-                Set-BusyBanner "Leyendo documento $idx de $tot ($pct%): $shortName" $idx $tot
+                $elap = $swRead.Elapsed.ToString('mm\:ss')
+                Set-BusyBanner "Leyendo documento $idx de $tot ($pct%) [$elap]: $shortName" $idx $tot
             }
             & (Join-Path $tools 'extraer-mes.ps1') -Mes $mOrig -Anio $aOrig -Raiz $script:raiz -OnProgress $cb | Out-Null
+            $swRead.Stop()
+            $readTimeNote = "  |  Lectura: $(Format-Duration $swRead.Elapsed)"
         } finally {
             $form.Cursor = [System.Windows.Forms.Cursors]::Default
             Set-AllButtonsEnabled $true
         }
+    } else {
+        $readTimeNote = ''
     }
 
     if (-not (Test-Path -LiteralPath $invPath)) {
@@ -916,7 +932,7 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
     Update-HeaderLabels $false
     $prog.Maximum = [Math]::Max(1, $rows.Count); $prog.Value = $rows.Count
     $errText = if ($erroresPrev -gt 0) { ", $erroresPrev con error" } else { '' }
-    Set-IdleBanner "Carpeta: $(Split-Path $script:raiz -Leaf)  |  $($rows.Count) certificados ($listos por crear, $existentes ya creados$errText). Clic en 'Abrir' para ver en Word."
+    Set-IdleBanner "Carpeta: $(Split-Path $script:raiz -Leaf)  |  $($rows.Count) certificados ($listos por crear, $existentes ya creados$errText)$readTimeNote"
 }
 
 function Open-RowDocument([int]$rowIndex) {
@@ -1101,6 +1117,7 @@ $btnGenerar.Add_Click({
     Set-AllButtonsEnabled $false
     $totalDocs = $grid.Rows.Count
     $prog.Minimum = 0; $prog.Maximum = $totalDocs; $prog.Value = 0
+    $swGen = [System.Diagnostics.Stopwatch]::StartNew()
 
     try {
         Set-BusyBanner "Iniciando Microsoft Word para crear $mDest $aDest (0 de $totalDocs)... Por favor espere..." 0 $totalDocs
@@ -1109,7 +1126,8 @@ $btnGenerar.Add_Click({
             param($idx, $tot, $rel)
             $pct = [int](($idx / [double]$tot) * 100)
             $shortName = Split-Path $rel -Leaf
-            Set-BusyBanner "Creando y verificando $idx de $tot ($pct%): $shortName" $idx $tot
+            $elap = $swGen.Elapsed.ToString('mm\:ss')
+            Set-BusyBanner "Creando y verificando $idx de $tot ($pct%) [$elap]: $shortName" $idx $tot
             if ($idx -ge 1 -and $idx -le $grid.Rows.Count) {
                 $grid.Rows[$idx - 1].Cells['Estado'].Value = 'PROCESANDO...'
                 $grid.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $idx - 5)
@@ -1123,6 +1141,9 @@ $btnGenerar.Add_Click({
             -Raiz $script:raiz `
             -PermitirDuplicadosOrigen `
             -OnProgress $cbGen | Out-Null
+
+        $swGen.Stop()
+        $duracionStr = Format-Duration $swGen.Elapsed
 
         $logPath = Join-Path $tools ("log-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
         $creadosNuevos = 0; $saltados = 0; $erroresList = @()
@@ -1161,17 +1182,17 @@ $btnGenerar.Add_Click({
 
         if ($erroresList.Count -gt 0) {
             $detalle = ($erroresList | Select-Object -First 6 | ForEach-Object { "- $(Split-Path $_.Rel -Leaf): $($_.Notes)" }) -join "`r`n"
-            Set-IdleBanner "Terminado con $($erroresList.Count) errores. Creados: $creadosNuevos | Ya existian: $saltados."
+            Set-IdleBanner "Terminado con $($erroresList.Count) errores en $duracionStr. Creados: $creadosNuevos | Ya existian: $saltados."
             [System.Windows.Forms.MessageBox]::Show(
                 $form,
-                "Proceso finalizado con observaciones:`r`n`r`n- Creados correctamente: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: $($erroresList.Count)`r`n`r`nDetalle de errores (marcados en rojo en la tabla):`r`n$detalle",
+                "Proceso finalizado con observaciones:`r`n`r`n- Creados correctamente: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: $($erroresList.Count)`r`n- Tiempo total (generacion y verificacion): $duracionStr`r`n`r`nDetalle de errores (marcados en rojo en la tabla):`r`n$detalle",
                 'Finalizado con errores', 'OK', 'Warning'
             ) | Out-Null
         } else {
-            Set-IdleBanner "¡Proceso terminado! Creados: $creadosNuevos | Ya existian: $saltados | Errores: 0."
+            Set-IdleBanner "¡Proceso terminado en $duracionStr! Creados: $creadosNuevos | Ya existian: $saltados | Errores: 0."
             [System.Windows.Forms.MessageBox]::Show(
                 $form,
-                "¡Listo!`r`n`r`nCertificados de $mDest $aDest completados y verificados.`r`n- Creados nuevos: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: 0",
+                "¡Listo!`r`n`r`nCertificados de $mDest $aDest completados y verificados.`r`n- Creados nuevos: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: 0`r`n- Tiempo total (generacion y verificacion): $duracionStr",
                 'Proceso Completado', 'OK', 'Information'
             ) | Out-Null
         }

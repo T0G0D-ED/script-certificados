@@ -283,6 +283,7 @@ if ($DryRun) {
 }
 
 # ---------- Ejecucion ----------
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
 $word = New-Object -ComObject Word.Application
 $word.Visible = $false
 $word.DisplayAlerts = 0
@@ -353,5 +354,7 @@ if (Test-Path -LiteralPath $logPath) {
     $logs = @($keep) + @($logs)
 }
 $logs | Export-Csv -LiteralPath $logPath -NoTypeInformation -Encoding UTF8
-Write-Host "Log: $logPath"
+$sw.Stop()
+Write-Host ("Log: {0}" -f $logPath)
+Write-Host ("Tiempo total (generacion y verificacion): {0:mm\:ss} ({1} seg)" -f $sw.Elapsed, [int][Math]::Round($sw.Elapsed.TotalSeconds))
 $logs | Group-Object Status | ForEach-Object { "{0}: {1}" -f $_.Name, $_.Count }
