@@ -67,8 +67,9 @@ Get-ChildItem -LiteralPath $installDir -Recurse -File | ForEach-Object {
     Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue
 }
 
-# 4. Crear Acceso Directo con powershell.exe (firmado por Microsoft) + icono oficial
-$icoPath = Join-Path $dstTools 'icono-certificados.ico'
+# 4. Crear Acceso Directo con powershell.exe (firmado por Microsoft) + icono personal (icono-maxi.ico)
+$icoPath = Join-Path $dstTools 'icono-maxi.ico'
+if (-not (Test-Path -LiteralPath $icoPath)) { $icoPath = Join-Path $dstTools 'icono-certificados.ico' }
 $appScript = Join-Path $dstTools 'app-certificados.ps1'
 $psSigned = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
 

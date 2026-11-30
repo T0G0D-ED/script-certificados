@@ -233,6 +233,27 @@ function Apply-ZipUpdate($info) {
         $newVer = if ($info.Canal -eq 'main' -and $info.VersionRemota) { $info.VersionRemota } else { 'personal' }
         $newSha = if ($info.RemoteSha) { $info.RemoteSha } else { '' }
         Save-VersionInfo $info.Canal $newVer $newSha
+
+        # Si es maxi-personal y existe icono-maxi.ico, actualizar icono de los accesos directos existentes
+        if ($info.Canal -eq 'maxi-personal') {
+            $maxiIco = Join-Path $tools 'icono-maxi.ico'
+            if (Test-Path -LiteralPath $maxiIco) {
+                try {
+                    $desktop = [Environment]::GetFolderPath('Desktop')
+                    $wsh = New-Object -ComObject WScript.Shell
+                    foreach ($lnk in @(
+                        (Join-Path $desktop 'Generador de Certificados (Maxi).lnk'),
+                        (Join-Path $proj 'Abrir Generador de Certificados (Maxi).lnk')
+                    )) {
+                        if (Test-Path -LiteralPath $lnk) {
+                            $sc = $wsh.CreateShortcut($lnk)
+                            $sc.IconLocation = "$maxiIco,0"
+                            $sc.Save()
+                        }
+                    }
+                } catch {}
+            }
+        }
     } finally {
         Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $tempExt -Recurse -Force -ErrorAction SilentlyContinue

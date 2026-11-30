@@ -146,13 +146,71 @@ function Test-InventoryValid([string]$invPath, [string]$mes, [int]$anio) {
     return $true
 }
 
+function Resolve-RealCertificatesRoot([string]$candidatePath) {
+    if (-not $candidatePath -or -not (Test-Path -LiteralPath $candidatePath)) { return $candidatePath }
+    $cur = $candidatePath.TrimEnd('\')
+    $directDirs = @(Get-ChildItem -LiteralPath $cur -Directory -ErrorAction SilentlyContinue)
+    if ($directDirs.Count -eq 0 -or $directDirs.Count -gt 12) { return $cur }
+
+    # Detectar si el usuario selecciono una carpeta padre (ej. CERTIFICADOS 2026) que contiene 1 o mas copias de carpetas de certificados
+    $roots = @()
+    foreach ($d in $directDirs) {
+        $subDirs = @(Get-ChildItem -LiteralPath $d.FullName -Directory -ErrorAction SilentlyContinue)
+        $hasDirectYear = @($subDirs | Where-Object { $_.Name -match '^\d{4}$' }).Count -gt 0
+        if (-not $hasDirectYear -and ($d.Name -match '(?i)CERTIFICADOS' -or $subDirs.Count -ge 15)) {
+            $yearCnt = @(Get-ChildItem -LiteralPath $d.FullName -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}$' }).Count
+            if ($yearCnt -gt 0) {
+                $roots += [pscustomobject]@{ Name = $d.Name; FullName = $d.FullName; Empresas = $subDirs.Count }
+            }
+        }
+    }
+    if ($roots.Count -eq 0) { return $cur }
+    if ($roots.Count -eq 1) {
+        return (Resolve-RealCertificatesRoot $roots[0].FullName)
+    }
+
+    # Multiples carpetas de certificados dentro de la misma carpeta padre -> pedir al usuario elegir cual usar para no duplicar (ej. 150 en vez de 75)
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'Elegir Carpeta de Certificados (Evitar Duplicados)'
+    $dlg.Size = New-Object System.Drawing.Size(600, 340); $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = "La carpeta seleccionada ('$(Split-Path $cur -Leaf)') contiene $($roots.Count) carpetas de certificados distintas.`r`nSi se abre la carpeta padre, los certificados se contarian duplicados.`r`n`r`nSeleccione cual de estas carpetas desea abrir:"
+    $lbl.Location = New-Object System.Drawing.Point(18, 16); $lbl.Size = New-Object System.Drawing.Size(550, 82)
+    $dlg.Controls.Add($lbl)
+
+    $lst = New-Object System.Windows.Forms.ListBox
+    $lst.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+    $lst.Location = New-Object System.Drawing.Point(18, 106); $lst.Size = New-Object System.Drawing.Size(548, 125)
+    foreach ($rt in $roots) { [void]$lst.Items.Add("$($rt.Name)  ($($rt.Empresas) carpetas de empresas)") }
+    $lst.SelectedIndex = 0
+    $dlg.Controls.Add($lst)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = 'Usar carpeta seleccionada'
+    $btnOk.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnOk.ForeColor = [System.Drawing.Color]::White
+    $btnOk.FlatStyle = 'Flat'; $btnOk.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnOk.Location = New-Object System.Drawing.Point(18, 244); $btnOk.Size = New-Object System.Drawing.Size(270, 42)
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.Controls.Add($btnOk); $dlg.AcceptButton = $btnOk
+
+    $lst.Add_DoubleClick({ if ($lst.SelectedIndex -ge 0) { $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close() } })
+
+    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK -and $lst.SelectedIndex -ge 0) {
+        return (Resolve-RealCertificatesRoot $roots[$lst.SelectedIndex].FullName)
+    }
+    return (Resolve-RealCertificatesRoot $roots[0].FullName)
+}
+
 function Select-CertificatesFolder([string]$initialDir = '') {
     $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
     $fbd.Description = 'Seleccione la carpeta principal donde estan las empresas y sus certificados'
     $fbd.ShowNewFolderButton = $false
     if ($initialDir -and (Test-Path -LiteralPath $initialDir)) { $fbd.SelectedPath = $initialDir }
     if ($fbd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
-        $sel = $fbd.SelectedPath.TrimEnd('\')
+        $sel = Resolve-RealCertificatesRoot ($fbd.SelectedPath.TrimEnd('\'))
         [IO.File]::WriteAllText($configFile, $sel, (New-Object Text.UTF8Encoding($false)))
         return $sel
     }
@@ -470,7 +528,8 @@ $form.Size = New-Object System.Drawing.Size(1240, 740)
 $form.MinimumSize = New-Object System.Drawing.Size(1020, 620)
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$icoFile = Join-Path $tools 'icono-certificados.ico'
+$icoFile = Join-Path $tools 'icono-maxi.ico'
+if (-not (Test-Path -LiteralPath $icoFile)) { $icoFile = Join-Path $tools 'icono-certificados.ico' }
 if (Test-Path -LiteralPath $icoFile) { try { $form.Icon = New-Object System.Drawing.Icon($icoFile) } catch {} }
 
 # -------- BARRA LATERAL (SIDEBAR) --------
@@ -482,6 +541,7 @@ $form.Controls.Add($sidebar)
 
 $lblBrand = New-Object System.Windows.Forms.Label
 $lblBrand.Text = "PARRA & MAURO"
+$lblBrand.UseMnemonic = $false
 $lblBrand.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
 $lblBrand.ForeColor = [System.Drawing.Color]::White
 $lblBrand.Location = New-Object System.Drawing.Point(18, 20); $lblBrand.Size = New-Object System.Drawing.Size(196, 28)
@@ -663,139 +723,150 @@ $kpiLayout.Controls.Add($kpi2.Card, 1, 0)
 $kpiLayout.Controls.Add($kpi3.Card, 2, 0)
 $kpiLayout.Controls.Add($kpi4.Card, 3, 0)
 
-# Barra de Control + Acciones
+# Barra de Control + Acciones (100% responsiva sin recortes)
 $pnlControls = New-Object System.Windows.Forms.Panel
-$pnlControls.Dock = 'Top'; $pnlControls.Height = 114; $pnlControls.BorderStyle = 'FixedSingle'
+$pnlControls.Dock = 'Top'; $pnlControls.Height = 132; $pnlControls.BorderStyle = 'FixedSingle'
 $pnlControls.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 8)
 $viewCerts.Controls.Add($pnlControls)
 $pnlControls.BringToFront()
 
 $lblMesOrig = New-Object System.Windows.Forms.Label
 $lblMesOrig.Text = 'Mes origen:'; $lblMesOrig.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblMesOrig.Location = New-Object System.Drawing.Point(14, 15); $lblMesOrig.Size = New-Object System.Drawing.Size(86, 24)
+$lblMesOrig.Location = New-Object System.Drawing.Point(14, 14); $lblMesOrig.Size = New-Object System.Drawing.Size(86, 24)
 $pnlControls.Controls.Add($lblMesOrig)
 
 $cmbMes = New-Object System.Windows.Forms.ComboBox
 $cmbMes.DropDownStyle = 'DropDownList'; $cmbMes.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$cmbMes.Location = New-Object System.Drawing.Point(102, 11); $cmbMes.Size = New-Object System.Drawing.Size(150, 30)
+$cmbMes.Location = New-Object System.Drawing.Point(102, 10); $cmbMes.Size = New-Object System.Drawing.Size(148, 30)
 $meses | ForEach-Object { [void]$cmbMes.Items.Add($_) }
 $pnlControls.Controls.Add($cmbMes)
 
 $numAnio = New-Object System.Windows.Forms.NumericUpDown
 $numAnio.Minimum = 2024; $numAnio.Maximum = 2040; $numAnio.Value = 2026
 $numAnio.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$numAnio.Location = New-Object System.Drawing.Point(260, 11); $numAnio.Size = New-Object System.Drawing.Size(78, 30)
+$numAnio.Location = New-Object System.Drawing.Point(258, 10); $numAnio.Size = New-Object System.Drawing.Size(76, 30)
 $pnlControls.Controls.Add($numAnio)
 
 $lblFolioIni = New-Object System.Windows.Forms.Label
 $lblFolioIni.Text = 'Primer folio nuevo:'; $lblFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblFolioIni.Location = New-Object System.Drawing.Point(350, 15); $lblFolioIni.Size = New-Object System.Drawing.Size(130, 24)
+$lblFolioIni.Location = New-Object System.Drawing.Point(346, 14); $lblFolioIni.Size = New-Object System.Drawing.Size(130, 24)
 $pnlControls.Controls.Add($lblFolioIni)
 
 $txtFolioIni = New-Object System.Windows.Forms.TextBox
 $txtFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$txtFolioIni.Location = New-Object System.Drawing.Point(482, 11); $txtFolioIni.Size = New-Object System.Drawing.Size(92, 30)
+$txtFolioIni.Location = New-Object System.Drawing.Point(478, 10); $txtFolioIni.Size = New-Object System.Drawing.Size(92, 30)
 $pnlControls.Controls.Add($txtFolioIni)
 
 $btnAuto = New-Object System.Windows.Forms.Button
 $btnAuto.Text = 'Autodetectar'; $btnAuto.FlatStyle = 'Flat'
-$btnAuto.Location = New-Object System.Drawing.Point(586, 10); $btnAuto.Size = New-Object System.Drawing.Size(112, 32)
+$btnAuto.Location = New-Object System.Drawing.Point(582, 9); $btnAuto.Size = New-Object System.Drawing.Size(112, 32)
 $pnlControls.Controls.Add($btnAuto)
 
 $lblVigencia = New-Object System.Windows.Forms.Label
 $lblVigencia.Text = 'Validez: ---'
 $lblVigencia.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
 $lblVigencia.ForeColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
-$lblVigencia.Location = New-Object System.Drawing.Point(710, 15); $lblVigencia.Size = New-Object System.Drawing.Size(260, 24)
-$lblVigencia.Anchor = 'Top, Left, Right'
+$lblVigencia.Location = New-Object System.Drawing.Point(14, 46); $lblVigencia.Size = New-Object System.Drawing.Size(720, 22)
 $pnlControls.Controls.Add($lblVigencia)
 
-# Botones de accion
+# Botones de accion en TableLayoutPanel proporcional (nunca se recortan en ningun monitor/DPI)
+$btnBarLayout = New-Object System.Windows.Forms.TableLayoutPanel
+$btnBarLayout.Dock = 'Bottom'; $btnBarLayout.Height = 56
+$btnBarLayout.ColumnCount = 5; $btnBarLayout.RowCount = 1
+$btnBarLayout.Padding = New-Object System.Windows.Forms.Padding(10, 4, 10, 8)
+foreach ($pctCol in @(19, 20, 27, 19, 15)) {
+    [void]$btnBarLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, $pctCol)))
+}
+$pnlControls.Controls.Add($btnBarLayout)
+
 $btnSimular = New-Object System.Windows.Forms.Button
 $btnSimular.Text = '1. Revisar / Simular'; $btnSimular.FlatStyle = 'Flat'; $btnSimular.FlatAppearance.BorderSize = 0
 $btnSimular.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnSimular.ForeColor = [System.Drawing.Color]::White
-$btnSimular.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$btnSimular.Location = New-Object System.Drawing.Point(14, 54); $btnSimular.Size = New-Object System.Drawing.Size(185, 44)
+$btnSimular.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnSimular.Dock = 'Fill'; $btnSimular.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
 $btnSimular.Cursor = [System.Windows.Forms.Cursors]::Hand
-$pnlControls.Controls.Add($btnSimular)
+$btnBarLayout.Controls.Add($btnSimular, 0, 0)
 
 $btnGenerar = New-Object System.Windows.Forms.Button
 $btnGenerar.Text = '2. Crear Certificados'; $btnGenerar.FlatStyle = 'Flat'; $btnGenerar.FlatAppearance.BorderSize = 0
 $btnGenerar.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnGenerar.ForeColor = [System.Drawing.Color]::White
-$btnGenerar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$btnGenerar.Location = New-Object System.Drawing.Point(210, 54); $btnGenerar.Size = New-Object System.Drawing.Size(200, 44)
+$btnGenerar.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnGenerar.Dock = 'Fill'; $btnGenerar.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
 $btnGenerar.Cursor = [System.Windows.Forms.Cursors]::Hand
-$pnlControls.Controls.Add($btnGenerar)
+$btnBarLayout.Controls.Add($btnGenerar, 1, 0)
 
 $btnTopBackup = New-Object System.Windows.Forms.Button
 $btnTopBackup.Text = '3. Copia ZIP -> Drive + Correo'; $btnTopBackup.FlatStyle = 'Flat'; $btnTopBackup.FlatAppearance.BorderSize = 0
 $btnTopBackup.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnTopBackup.ForeColor = [System.Drawing.Color]::White
-$btnTopBackup.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$btnTopBackup.Location = New-Object System.Drawing.Point(420, 54); $btnTopBackup.Size = New-Object System.Drawing.Size(245, 44)
+$btnTopBackup.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnTopBackup.Dock = 'Fill'; $btnTopBackup.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
 $btnTopBackup.Cursor = [System.Windows.Forms.Cursors]::Hand
-$pnlControls.Controls.Add($btnTopBackup)
+$btnBarLayout.Controls.Add($btnTopBackup, 2, 0)
 
 $btnNuevaEmpQuick = New-Object System.Windows.Forms.Button
 $btnNuevaEmpQuick.Text = '+ Empresa / Sucursal'; $btnNuevaEmpQuick.FlatStyle = 'Flat'
-$btnNuevaEmpQuick.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnNuevaEmpQuick.Location = New-Object System.Drawing.Point(675, 54); $btnNuevaEmpQuick.Size = New-Object System.Drawing.Size(160, 44)
-$pnlControls.Controls.Add($btnNuevaEmpQuick)
+$btnNuevaEmpQuick.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnNuevaEmpQuick.Dock = 'Fill'; $btnNuevaEmpQuick.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+$btnNuevaEmpQuick.Cursor = [System.Windows.Forms.Cursors]::Hand
+$btnBarLayout.Controls.Add($btnNuevaEmpQuick, 3, 0)
 
 $btnDeshacer = New-Object System.Windows.Forms.Button
 $btnDeshacer.Text = 'Deshacer Mes'; $btnDeshacer.FlatStyle = 'Flat'; $btnDeshacer.FlatAppearance.BorderSize = 1
 $btnDeshacer.BackColor = [System.Drawing.Color]::FromArgb(254, 226, 226); $btnDeshacer.ForeColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
-$btnDeshacer.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnDeshacer.Location = New-Object System.Drawing.Point(845, 54); $btnDeshacer.Size = New-Object System.Drawing.Size(120, 44)
-$btnDeshacer.Anchor = 'Top, Right'
-$pnlControls.Controls.Add($btnDeshacer)
+$btnDeshacer.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnDeshacer.Dock = 'Fill'; $btnDeshacer.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 0)
+$btnDeshacer.Cursor = [System.Windows.Forms.Cursors]::Hand
+$btnBarLayout.Controls.Add($btnDeshacer, 4, 0)
 
-# Barra de Estado + Progreso + Buscador
+# Barra de Estado + Progreso + Buscador (Dock puro para evitar recortes)
 $pnlStatusBar = New-Object System.Windows.Forms.Panel
 $pnlStatusBar.Dock = 'Top'; $pnlStatusBar.Height = 90
+$pnlStatusBar.Padding = New-Object System.Windows.Forms.Padding(0, 6, 0, 4)
 $viewCerts.Controls.Add($pnlStatusBar)
 $pnlStatusBar.BringToFront()
+
+$pnlSearchRow = New-Object System.Windows.Forms.Panel
+$pnlSearchRow.Dock = 'Bottom'; $pnlSearchRow.Height = 36
+$pnlStatusBar.Controls.Add($pnlSearchRow)
+
+$prog = New-Object System.Windows.Forms.ProgressBar
+$prog.Dock = 'Top'; $prog.Height = 14; $prog.Style = 'Continuous'
+$pnlStatusBar.Controls.Add($prog)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Text = 'Listo.'
 $lblStatus.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$lblStatus.Location = New-Object System.Drawing.Point(0, 8); $lblStatus.Size = New-Object System.Drawing.Size(960, 24)
-$lblStatus.Anchor = 'Top, Left, Right'
+$lblStatus.Dock = 'Top'; $lblStatus.Height = 28; $lblStatus.TextAlign = 'MiddleLeft'
 $pnlStatusBar.Controls.Add($lblStatus)
-
-$prog = New-Object System.Windows.Forms.ProgressBar
-$prog.Location = New-Object System.Drawing.Point(0, 34); $prog.Size = New-Object System.Drawing.Size(960, 14)
-$prog.Anchor = 'Top, Left, Right'; $prog.Style = 'Continuous'
-$pnlStatusBar.Controls.Add($prog)
 
 $lblBuscar = New-Object System.Windows.Forms.Label
 $lblBuscar.Text = 'Buscar:'; $lblBuscar.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblBuscar.Location = New-Object System.Drawing.Point(0, 58); $lblBuscar.Size = New-Object System.Drawing.Size(58, 24)
-$pnlStatusBar.Controls.Add($lblBuscar)
+$lblBuscar.Location = New-Object System.Drawing.Point(0, 7); $lblBuscar.Size = New-Object System.Drawing.Size(58, 24)
+$pnlSearchRow.Controls.Add($lblBuscar)
 
 $txtBuscar = New-Object System.Windows.Forms.TextBox
 $txtBuscar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
-$txtBuscar.Location = New-Object System.Drawing.Point(62, 54); $txtBuscar.Size = New-Object System.Drawing.Size(340, 28)
-$pnlStatusBar.Controls.Add($txtBuscar)
+$txtBuscar.Location = New-Object System.Drawing.Point(62, 4); $txtBuscar.Size = New-Object System.Drawing.Size(320, 28)
+$pnlSearchRow.Controls.Add($txtBuscar)
 
 $lblFiltro = New-Object System.Windows.Forms.Label
 $lblFiltro.Text = 'Filtrar:'; $lblFiltro.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblFiltro.Location = New-Object System.Drawing.Point(416, 58); $lblFiltro.Size = New-Object System.Drawing.Size(52, 24)
-$pnlStatusBar.Controls.Add($lblFiltro)
+$lblFiltro.Location = New-Object System.Drawing.Point(394, 7); $lblFiltro.Size = New-Object System.Drawing.Size(52, 24)
+$pnlSearchRow.Controls.Add($lblFiltro)
 
 $cmbFiltro = New-Object System.Windows.Forms.ComboBox
 $cmbFiltro.DropDownStyle = 'DropDownList'; $cmbFiltro.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$cmbFiltro.Location = New-Object System.Drawing.Point(472, 55); $cmbFiltro.Size = New-Object System.Drawing.Size(180, 28)
+$cmbFiltro.Location = New-Object System.Drawing.Point(450, 5); $cmbFiltro.Size = New-Object System.Drawing.Size(175, 28)
 @('Todos','Listos para crear','Ya existen','Con error') | ForEach-Object { [void]$cmbFiltro.Items.Add($_) }
 $cmbFiltro.SelectedIndex = 0
-$pnlStatusBar.Controls.Add($cmbFiltro)
+$pnlSearchRow.Controls.Add($cmbFiltro)
 
 $lblMatchCount = New-Object System.Windows.Forms.Label
 $lblMatchCount.Text = 'Mostrando 0 de 0'
 $lblMatchCount.TextAlign = 'MiddleRight'
 $lblMatchCount.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
-$lblMatchCount.Location = New-Object System.Drawing.Point(700, 56); $lblMatchCount.Size = New-Object System.Drawing.Size(260, 24)
-$lblMatchCount.Anchor = 'Top, Right'
-$pnlStatusBar.Controls.Add($lblMatchCount)
+$lblMatchCount.Dock = 'Right'; $lblMatchCount.Width = 185
+$pnlSearchRow.Controls.Add($lblMatchCount)
 
 # Tabla Moderna
 $grid = New-Object System.Windows.Forms.DataGridView
@@ -825,9 +896,9 @@ $colAbrir.DefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 9.5
 [void]$grid.Columns.Add('FolioAnt', 'Folio Anterior')
 [void]$grid.Columns.Add('FolioNuevo', 'Folio Nuevo')
 [void]$grid.Columns.Add('Estado', 'Estado')
-$grid.Columns['Abrir'].FillWeight = 8
-$grid.Columns['Num'].FillWeight = 6
-$grid.Columns['Empresa'].FillWeight = 31
+$grid.Columns['Abrir'].FillWeight = 9; $grid.Columns['Abrir'].MinimumWidth = 68
+$grid.Columns['Num'].FillWeight = 7; $grid.Columns['Num'].MinimumWidth = 42
+$grid.Columns['Empresa'].FillWeight = 30
 $grid.Columns['ArchivoNuevo'].FillWeight = 26
 $grid.Columns['FolioAnt'].FillWeight = 11
 $grid.Columns['FolioNuevo'].FillWeight = 11
@@ -1006,7 +1077,7 @@ function Apply-Theme([bool]$dark) {
 
     $form.BackColor = $bgMain; $mainContainer.BackColor = $bgMain; $viewHost.BackColor = $bgMain
     $viewCerts.BackColor = $bgMain; $viewCloud.BackColor = $bgMain; $viewEmps.BackColor = $bgMain
-    $pnlStatusBar.BackColor = $bgMain
+    $pnlStatusBar.BackColor = $bgMain; $pnlSearchRow.BackColor = $bgMain; $btnBarLayout.BackColor = $bgCard
 
     $pnlUpdateBanner.BackColor = if ($dark) { [System.Drawing.Color]::FromArgb(30, 58, 138) } else { [System.Drawing.Color]::FromArgb(219, 234, 254) }
     $lblUpdateBanner.ForeColor = if ($dark) { [System.Drawing.Color]::FromArgb(239, 246, 255) } else { [System.Drawing.Color]::FromArgb(30, 58, 138) }
@@ -1737,6 +1808,15 @@ $form.Add_Shown({
         $sel = Select-CertificatesFolder $proj
         if ($sel) { $script:raiz = $sel }
         else { $script:suppressEvents = $false; Set-IdleBanner "Sin carpeta seleccionada. Use 'Cambiar Carpeta...' en la barra lateral."; return }
+    } else {
+        $resolvedRoot = Resolve-RealCertificatesRoot $script:raiz
+        if ($resolvedRoot -and $resolvedRoot -ne $script:raiz) {
+            $script:raiz = $resolvedRoot
+            [IO.File]::WriteAllText($configFile, $script:raiz, (New-Object Text.UTF8Encoding($false)))
+        }
+    }
+    if ($script:raiz) {
+        $txtZipName.Text = "$(Split-Path $script:raiz -Leaf) - $(Get-Date -Format 'yyyy-MM-dd').zip"
     }
     Select-DetectedMonthAndLoad $true
     Refresh-CloudStatus
