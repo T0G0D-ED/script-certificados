@@ -11,6 +11,8 @@ INFORME-*.md
 _herramientas/*.csv
 _herramientas/ruta-certificados.txt
 _herramientas/mi-config.json
+_herramientas/google-oauth-secure.json
+client_secret*.json
 _herramientas/rclone.conf
 _herramientas/bin/
 _herramientas/respaldos/

@@ -204,8 +204,8 @@ function Apply-ZipUpdate($info) {
             throw 'El paquete descargado no contiene la carpeta _herramientas.'
         }
 
-        # Copiar solo archivos de codigo de _herramientas (preservando mi-config.json, rclone.conf, bin/, respaldos/, CSVs)
-        $protectedNames = @('mi-config.json', 'rclone.conf')
+        # Copiar solo archivos de codigo de _herramientas (preservando mi-config.json, google-oauth-secure.json, rclone.conf, bin/, respaldos/, CSVs)
+        $protectedNames = @('mi-config.json', 'google-oauth-secure.json', 'rclone.conf')
         Get-ChildItem -LiteralPath $srcTools -File | ForEach-Object {
             if ($protectedNames -contains $_.Name.ToLowerInvariant()) { return }
             if ($_.Extension -in @('.csv', '.zip')) { return }

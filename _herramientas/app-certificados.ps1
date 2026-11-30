@@ -308,77 +308,63 @@ function Confirm-DoubleVerification([string]$mesDest, [int]$anioDest, [int]$cant
     return ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK)
 }
 
-function Show-GmailConfigDialog() {
-    $cfg = Get-UiConfig
+function Show-GoogleCloudGuideDialog() {
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = 'Configurar Correo Gmail (SMTP Seguro)'
-    $dlg.Size = New-Object System.Drawing.Size(620, 390); $dlg.StartPosition = 'CenterParent'
+    $dlg.Text = 'Guia Rapida: Conexion Segura OAuth 2.0 (Google Cloud)'
+    $dlg.Size = New-Object System.Drawing.Size(680, 470); $dlg.StartPosition = 'CenterParent'
     $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
     $dlg.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 252)
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
 
     $lblH = New-Object System.Windows.Forms.Label
-    $lblH.Text = 'Configuracion de envio automatico desde tu cuenta Gmail'
-    $lblH.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
+    $lblH.Text = 'Configuracion unica (3 minutos, gratis, sin tarjeta y sin Contrasenas de Aplicacion)'
+    $lblH.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
     $lblH.ForeColor = [System.Drawing.Color]::FromArgb(30, 64, 175)
-    $lblH.Location = New-Object System.Drawing.Point(20, 16); $lblH.Size = New-Object System.Drawing.Size(570, 30)
+    $lblH.Location = New-Object System.Drawing.Point(20, 16); $lblH.Size = New-Object System.Drawing.Size(630, 28)
     $dlg.Controls.Add($lblH)
 
-    $lblHelp = New-Object System.Windows.Forms.Label
-    $lblHelp.Text = "La contrasena de aplicacion se guarda CIFRADA solo en este PC (Windows DPAPI) y nunca se sube a GitHub. Crea una en tu cuenta de Google -> Seguridad -> Contrasenas de aplicaciones."
-    $lblHelp.ForeColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
-    $lblHelp.Location = New-Object System.Drawing.Point(20, 50); $lblHelp.Size = New-Object System.Drawing.Size(570, 52)
-    $dlg.Controls.Add($lblHelp)
+    $txtSteps = New-Object System.Windows.Forms.TextBox
+    $txtSteps.Multiline = $true; $txtSteps.ReadOnly = $true; $txtSteps.ScrollBars = 'Vertical'
+    $txtSteps.BackColor = [System.Drawing.Color]::White; $txtSteps.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $txtSteps.Location = New-Object System.Drawing.Point(20, 52); $txtSteps.Size = New-Object System.Drawing.Size(624, 308)
+    $txtSteps.Text = @"
+Por seguridad moderna (minimo privilegio), esta app usa OAuth 2.0 + PKCE con SOLO 2 permisos:
+  * drive.file  -> Solo puede subir y compartir sus propios .ZIP (NO puede ver ni borrar otros archivos de tu Drive).
+  * gmail.send  -> Solo puede enviar correos (NO puede leer tu bandeja de entrada ni borrar mensajes).
 
-    $lnkGoogle = New-Object System.Windows.Forms.LinkLabel
-    $lnkGoogle.Text = 'Abrir pagina de Google para crear Contrasena de Aplicacion ->'
-    $lnkGoogle.Location = New-Object System.Drawing.Point(20, 104); $lnkGoogle.Size = New-Object System.Drawing.Size(560, 24)
-    $lnkGoogle.Add_LinkClicked({ Start-Process 'https://myaccount.google.com/apppasswords' })
-    $dlg.Controls.Add($lnkGoogle)
+PASOS EN GOOGLE CLOUD CONSOLE (solo la primera vez):
 
-    $lblFrom = New-Object System.Windows.Forms.Label
-    $lblFrom.Text = 'Tu correo Gmail remitente:'; $lblFrom.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $lblFrom.Location = New-Object System.Drawing.Point(20, 140); $lblFrom.Size = New-Object System.Drawing.Size(560, 22)
-    $dlg.Controls.Add($lblFrom)
+1. Abre Google Cloud Console y crea un proyecto nuevo (ej. "Certificados-Maxi").
+2. En "APIs y servicios -> Biblioteca", habilita estas 2 APIs:
+   - Google Drive API
+   - Gmail API
+3. En "Google Auth Platform -> Publico" (o Pantalla de consentimiento OAuth):
+   - Tipo: Externo (en modo Prueba, NO hace falta publicar ni verificar).
+   - En "Usuarios de prueba", agrega tu correo: parra2002@gmail.com
+4. En "Clientes" (o Credenciales -> Crear credenciales -> ID de cliente de OAuth):
+   - Tipo de aplicacion: "App de escritorio" (Desktop app).
+   - Nombre: "Generador Certificados Maxi".
+   - Haz clic en DESCARGAR JSON (client_secret_....json).
+5. Vuelve aqui y pulsa "Cargar client_secret.json" -> luego "Conectar Google (OAuth 2.0)".
 
-    $txtFrom = New-Object System.Windows.Forms.TextBox
-    $txtFrom.Text = $cfg.GmailFrom; $txtFrom.Font = New-Object System.Drawing.Font('Segoe UI', 12)
-    $txtFrom.Location = New-Object System.Drawing.Point(20, 164); $txtFrom.Size = New-Object System.Drawing.Size(560, 32)
-    $dlg.Controls.Add($txtFrom)
+Nota: El archivo JSON y tus tokens se guardan CIFRADOS con Windows DPAPI solo en este PC y nunca se suben a GitHub.
+"@
+    $dlg.Controls.Add($txtSteps)
 
-    $lblPwd = New-Object System.Windows.Forms.Label
-    $lblPwd.Text = 'Contrasena de Aplicacion de Google (16 letras):'; $lblPwd.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-    $lblPwd.Location = New-Object System.Drawing.Point(20, 206); $lblPwd.Size = New-Object System.Drawing.Size(560, 22)
-    $dlg.Controls.Add($lblPwd)
+    $btnOpenConsole = New-Object System.Windows.Forms.Button
+    $btnOpenConsole.Text = 'Abrir Google Cloud Console ->'
+    $btnOpenConsole.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnOpenConsole.ForeColor = [System.Drawing.Color]::White
+    $btnOpenConsole.FlatStyle = 'Flat'; $btnOpenConsole.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+    $btnOpenConsole.Location = New-Object System.Drawing.Point(20, 374); $btnOpenConsole.Size = New-Object System.Drawing.Size(270, 42)
+    $btnOpenConsole.Add_Click({ Start-Process 'https://console.cloud.google.com/apis/credentials' })
+    $dlg.Controls.Add($btnOpenConsole)
 
-    $txtPwd = New-Object System.Windows.Forms.TextBox
-    $txtPwd.UseSystemPasswordChar = $true; $txtPwd.Font = New-Object System.Drawing.Font('Segoe UI', 12)
-    $txtPwd.Location = New-Object System.Drawing.Point(20, 230); $txtPwd.Size = New-Object System.Drawing.Size(560, 32)
-    $dlg.Controls.Add($txtPwd)
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = 'Entendido'; $btnClose.Location = New-Object System.Drawing.Point(484, 374)
+    $btnClose.Size = New-Object System.Drawing.Size(160, 42); $btnClose.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $dlg.Controls.Add($btnClose)
 
-    $btnSave = New-Object System.Windows.Forms.Button
-    $btnSave.Text = 'Guardar Cifrado'; $btnSave.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
-    $btnSave.ForeColor = [System.Drawing.Color]::White; $btnSave.FlatStyle = 'Flat'
-    $btnSave.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $btnSave.Location = New-Object System.Drawing.Point(20, 286); $btnSave.Size = New-Object System.Drawing.Size(260, 44)
-    $dlg.Controls.Add($btnSave)
-
-    $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'Cerrar'; $btnCancel.Location = New-Object System.Drawing.Point(300, 286)
-    $btnCancel.Size = New-Object System.Drawing.Size(280, 44); $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $dlg.Controls.Add($btnCancel)
-
-    $btnSave.Add_Click({
-        if (-not $txtFrom.Text.Trim() -or -not $txtPwd.Text.Trim()) {
-            [System.Windows.Forms.MessageBox]::Show($dlg, 'Complete ambos campos.', 'Faltan datos', 'OK', 'Warning') | Out-Null
-            return
-        }
-        & $respaldoScript -Accion GuardarCorreo -GmailFrom $txtFrom.Text.Trim() -GmailAppPassword $txtPwd.Text.Trim() | Out-Null
-        [System.Windows.Forms.MessageBox]::Show($dlg, 'Credenciales de Gmail guardadas y cifradas correctamente en este PC.', 'Guardado', 'OK', 'Information') | Out-Null
-        $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
-        $dlg.Close()
-    })
-    return ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK)
+    [void]$dlg.ShowDialog($form)
 }
 
 function Get-NextCompanyNumber() {
@@ -913,61 +899,77 @@ $viewCloud.Dock = 'Fill'; $viewCloud.Visible = $false; $viewCloud.AutoScroll = $
 $viewHost.Controls.Add($viewCloud)
 
 $lblCloudTitle = New-Object System.Windows.Forms.Label
-$lblCloudTitle.Text = 'Respaldo ZIP -> Google Drive (CERTIFICADOS PAPA) -> Correo'
-$lblCloudTitle.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
-$lblCloudTitle.Location = New-Object System.Drawing.Point(0, 4); $lblCloudTitle.Size = New-Object System.Drawing.Size(920, 34)
+$lblCloudTitle.Text = 'Respaldo Seguro: ZIP -> Google Drive -> Correo (OAuth 2.0 + PKCE)'
+$lblCloudTitle.Font = New-Object System.Drawing.Font('Segoe UI', 15.5, [System.Drawing.FontStyle]::Bold)
+$lblCloudTitle.Location = New-Object System.Drawing.Point(0, 4); $lblCloudTitle.Size = New-Object System.Drawing.Size(920, 32)
 $viewCloud.Controls.Add($lblCloudTitle)
 
 $lblCloudDesc = New-Object System.Windows.Forms.Label
-$lblCloudDesc.Text = 'Crea una copia limpia de tu carpeta de certificados, la comprime en .zip, la sube a tu carpeta CERTIFICADOS PAPA en Drive y envia el enlace directo de descarga por correo.'
-$lblCloudDesc.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$lblCloudDesc.Location = New-Object System.Drawing.Point(0, 40); $lblCloudDesc.Size = New-Object System.Drawing.Size(940, 26)
+$lblCloudDesc.Text = 'Seguridad de minimo privilegio (sin Contrasenas de Aplicacion): solo sube sus propios .ZIP privados (drive.file) y envia correo (gmail.send).'
+$lblCloudDesc.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$lblCloudDesc.Location = New-Object System.Drawing.Point(0, 38); $lblCloudDesc.Size = New-Object System.Drawing.Size(940, 24)
 $viewCloud.Controls.Add($lblCloudDesc)
 
-# Paneles de estado de conexion (Drive y Gmail)
+# Paneles de conexion OAuth 2.0 segura (Paso 1: Credenciales JSON | Paso 2: Sesion OAuth)
 $pnlConnDrive = New-Object System.Windows.Forms.Panel
 $pnlConnDrive.BorderStyle = 'FixedSingle'
-$pnlConnDrive.Location = New-Object System.Drawing.Point(0, 76); $pnlConnDrive.Size = New-Object System.Drawing.Size(465, 132)
+$pnlConnDrive.Location = New-Object System.Drawing.Point(0, 72); $pnlConnDrive.Size = New-Object System.Drawing.Size(440, 138)
 $viewCloud.Controls.Add($pnlConnDrive)
 
-$lblDrvT = New-Object System.Windows.Forms.Label; $lblDrvT.Text = '1. GOOGLE DRIVE (rclone)'; $lblDrvT.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$lblDrvT.Location = New-Object System.Drawing.Point(14, 12); $lblDrvT.Size = New-Object System.Drawing.Size(430, 22); $pnlConnDrive.Controls.Add($lblDrvT)
+$lblDrvT = New-Object System.Windows.Forms.Label; $lblDrvT.Text = '1. CREDENCIALES GOOGLE CLOUD (JSON)'; $lblDrvT.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblDrvT.Location = New-Object System.Drawing.Point(14, 12); $lblDrvT.Size = New-Object System.Drawing.Size(410, 22); $pnlConnDrive.Controls.Add($lblDrvT)
 
 $lblDrvSt = New-Object System.Windows.Forms.Label; $lblDrvSt.Text = 'Estado: Verificando...'
-$lblDrvSt.Location = New-Object System.Drawing.Point(14, 38); $lblDrvSt.Size = New-Object System.Drawing.Size(435, 38); $pnlConnDrive.Controls.Add($lblDrvSt)
+$lblDrvSt.Location = New-Object System.Drawing.Point(14, 38); $lblDrvSt.Size = New-Object System.Drawing.Size(412, 42); $pnlConnDrive.Controls.Add($lblDrvSt)
 
-$btnConnectDrive = New-Object System.Windows.Forms.Button; $btnConnectDrive.Text = 'Conectar Google Drive (1 clic)'
-$btnConnectDrive.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnConnectDrive.ForeColor = [System.Drawing.Color]::White
-$btnConnectDrive.FlatStyle = 'Flat'; $btnConnectDrive.FlatAppearance.BorderSize = 0
-$btnConnectDrive.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
-$btnConnectDrive.Location = New-Object System.Drawing.Point(14, 82); $btnConnectDrive.Size = New-Object System.Drawing.Size(235, 36)
-$pnlConnDrive.Controls.Add($btnConnectDrive)
+$btnImportCreds = New-Object System.Windows.Forms.Button; $btnImportCreds.Text = 'Cargar client_secret.json'
+$btnImportCreds.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnImportCreds.ForeColor = [System.Drawing.Color]::White
+$btnImportCreds.FlatStyle = 'Flat'; $btnImportCreds.FlatAppearance.BorderSize = 0
+$btnImportCreds.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnImportCreds.Location = New-Object System.Drawing.Point(14, 88); $btnImportCreds.Size = New-Object System.Drawing.Size(218, 36)
+$btnImportCreds.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlConnDrive.Controls.Add($btnImportCreds)
 
-$btnOpenDriveWeb = New-Object System.Windows.Forms.Button; $btnOpenDriveWeb.Text = 'Abrir Carpeta en Drive'
-$btnOpenDriveWeb.FlatStyle = 'Flat'; $btnOpenDriveWeb.Location = New-Object System.Drawing.Point(260, 82); $btnOpenDriveWeb.Size = New-Object System.Drawing.Size(188, 36)
-$pnlConnDrive.Controls.Add($btnOpenDriveWeb)
+$btnGuideOAuth = New-Object System.Windows.Forms.Button; $btnGuideOAuth.Text = 'Guia rapida (3 min)'
+$btnGuideOAuth.FlatStyle = 'Flat'; $btnGuideOAuth.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnGuideOAuth.Location = New-Object System.Drawing.Point(242, 88); $btnGuideOAuth.Size = New-Object System.Drawing.Size(182, 36)
+$btnGuideOAuth.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlConnDrive.Controls.Add($btnGuideOAuth)
 
 $pnlConnMail = New-Object System.Windows.Forms.Panel
 $pnlConnMail.BorderStyle = 'FixedSingle'
-$pnlConnMail.Location = New-Object System.Drawing.Point(480, 76); $pnlConnMail.Size = New-Object System.Drawing.Size(465, 132)
+$pnlConnMail.Location = New-Object System.Drawing.Point(454, 72); $pnlConnMail.Size = New-Object System.Drawing.Size(491, 138)
 $viewCloud.Controls.Add($pnlConnMail)
 
-$lblMailT = New-Object System.Windows.Forms.Label; $lblMailT.Text = '2. CORREO GMAIL (SMTP Cifrado)'; $lblMailT.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
-$lblMailT.Location = New-Object System.Drawing.Point(14, 12); $lblMailT.Size = New-Object System.Drawing.Size(430, 22); $pnlConnMail.Controls.Add($lblMailT)
+$lblMailT = New-Object System.Windows.Forms.Label; $lblMailT.Text = '2. SESION OAUTH 2.0 + PKCE (drive.file + gmail.send)'; $lblMailT.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblMailT.Location = New-Object System.Drawing.Point(14, 12); $lblMailT.Size = New-Object System.Drawing.Size(465, 22); $pnlConnMail.Controls.Add($lblMailT)
 
 $lblMailSt = New-Object System.Windows.Forms.Label; $lblMailSt.Text = 'Estado: Verificando...'
-$lblMailSt.Location = New-Object System.Drawing.Point(14, 38); $lblMailSt.Size = New-Object System.Drawing.Size(435, 38); $pnlConnMail.Controls.Add($lblMailSt)
+$lblMailSt.Location = New-Object System.Drawing.Point(14, 38); $lblMailSt.Size = New-Object System.Drawing.Size(465, 42); $pnlConnMail.Controls.Add($lblMailSt)
 
-$btnConfigMail = New-Object System.Windows.Forms.Button; $btnConfigMail.Text = 'Configurar Gmail'
-$btnConfigMail.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnConfigMail.ForeColor = [System.Drawing.Color]::White
-$btnConfigMail.FlatStyle = 'Flat'; $btnConfigMail.FlatAppearance.BorderSize = 0
-$btnConfigMail.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
-$btnConfigMail.Location = New-Object System.Drawing.Point(14, 82); $btnConfigMail.Size = New-Object System.Drawing.Size(195, 36)
-$pnlConnMail.Controls.Add($btnConfigMail)
+$btnConnectGoogle = New-Object System.Windows.Forms.Button; $btnConnectGoogle.Text = 'Conectar Google'
+$btnConnectGoogle.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnConnectGoogle.ForeColor = [System.Drawing.Color]::White
+$btnConnectGoogle.FlatStyle = 'Flat'; $btnConnectGoogle.FlatAppearance.BorderSize = 0
+$btnConnectGoogle.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnConnectGoogle.Location = New-Object System.Drawing.Point(14, 88); $btnConnectGoogle.Size = New-Object System.Drawing.Size(136, 36)
+$btnConnectGoogle.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlConnMail.Controls.Add($btnConnectGoogle)
 
-$btnTestMail = New-Object System.Windows.Forms.Button; $btnTestMail.Text = 'Enviar Prueba (parra2002)'
-$btnTestMail.FlatStyle = 'Flat'; $btnTestMail.Location = New-Object System.Drawing.Point(220, 82); $btnTestMail.Size = New-Object System.Drawing.Size(228, 36)
+$btnTestMail = New-Object System.Windows.Forms.Button; $btnTestMail.Text = 'Prueba correo'
+$btnTestMail.FlatStyle = 'Flat'; $btnTestMail.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$btnTestMail.Location = New-Object System.Drawing.Point(156, 88); $btnTestMail.Size = New-Object System.Drawing.Size(112, 36)
 $pnlConnMail.Controls.Add($btnTestMail)
+
+$btnOpenDriveWeb = New-Object System.Windows.Forms.Button; $btnOpenDriveWeb.Text = 'Abrir Drive'
+$btnOpenDriveWeb.FlatStyle = 'Flat'; $btnOpenDriveWeb.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+$btnOpenDriveWeb.Location = New-Object System.Drawing.Point(274, 88); $btnOpenDriveWeb.Size = New-Object System.Drawing.Size(96, 36)
+$pnlConnMail.Controls.Add($btnOpenDriveWeb)
+
+$btnRevokeGoogle = New-Object System.Windows.Forms.Button; $btnRevokeGoogle.Text = 'Revocar'
+$btnRevokeGoogle.BackColor = [System.Drawing.Color]::FromArgb(254, 226, 226); $btnRevokeGoogle.ForeColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
+$btnRevokeGoogle.FlatStyle = 'Flat'; $btnRevokeGoogle.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnRevokeGoogle.Location = New-Object System.Drawing.Point(376, 88); $btnRevokeGoogle.Size = New-Object System.Drawing.Size(100, 36)
+$pnlConnMail.Controls.Add($btnRevokeGoogle)
 
 # Panel de ejecucion del Respaldo
 $pnlRunBackup = New-Object System.Windows.Forms.Panel
@@ -1104,7 +1106,7 @@ function Apply-Theme([bool]$dark) {
     }
     foreach ($lbl in @($lblBuscar,$lblFiltro,$lblMatchCount,$lblCloudTitle,$lblCloudDesc,$lblEmpsTitle)) { $lbl.ForeColor = $fgText }
     foreach ($tb in @($txtBuscar,$cmbFiltro,$txtCloudLog,$txtEmpOut)) { $tb.BackColor = $bgInp; $tb.ForeColor = $fgText }
-    foreach ($b in @($btnAuto,$btnNuevaEmpQuick,$btnOpenDriveWeb,$btnTestMail,$btnOpenBackups,$btnNormPlan)) {
+    foreach ($b in @($btnAuto,$btnNuevaEmpQuick,$btnGuideOAuth,$btnOpenDriveWeb,$btnTestMail,$btnOpenBackups,$btnNormPlan)) {
         $b.BackColor = if ($dark) { [System.Drawing.Color]::FromArgb(51, 65, 85) } else { [System.Drawing.Color]::FromArgb(226, 232, 240) }
         $b.ForeColor = $fgText
     }
@@ -1143,25 +1145,34 @@ function Switch-View([string]$name) {
     if ($name -eq 'Drive') { Refresh-CloudStatus }
 }
 
+$script:driveFolderUrl = 'https://drive.google.com/drive/folders/1q9ntLBVal9W9IBVFAgoF66fr4AbVombK'
+
 function Refresh-CloudStatus() {
     try {
         $st = & $respaldoScript -Accion Estado
-        if ($st.DriveConectado) {
-            $lblDrvSt.Text = "CONECTADO a carpeta CERTIFICADOS PAPA`r`nID: $($st.DriveFolderId)"
+        if ($st.DriveFolderUrl) { $script:driveFolderUrl = $st.DriveFolderUrl }
+
+        if ($st.CredencialesCargadas) {
+            $lblDrvSt.Text = "LISTO (Client ID: $($st.ClientIdMask))`r`nCredenciales cifradas localmente con Windows DPAPI."
             $lblDrvSt.ForeColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
-            $kpi4.Sub.Text = 'Drive: Conectado'
         } else {
-            $lblDrvSt.Text = "SIN CONECTAR. Pulse el boton azul para autorizar en tu navegador (1 sola vez)."
+            $lblDrvSt.Text = "PENDIENTE. Descargue client_secret_*.json de Google Cloud y pulse 'Cargar client_secret.json'."
             $lblDrvSt.ForeColor = [System.Drawing.Color]::FromArgb(217, 119, 6)
-            $kpi4.Sub.Text = 'Drive: Pendiente'
         }
-        if ($st.CorreoConfigurado) {
-            $lblMailSt.Text = "CONFIGURADO como $($st.GmailFrom)`r`nPapa: $($st.EmailPapa) | Prueba: $($st.EmailPrueba)"
+
+        if ($st.GoogleConectado) {
+            $fName = if ($st.DriveFolderName) { $st.DriveFolderName } else { 'CERTIFICADOS PAPA - Respaldos' }
+            $lblMailSt.Text = "CONECTADO OAuth 2.0 ($($st.ConnectedAt))`r`nCarpeta Drive: $fName (acceso privado)"
             $lblMailSt.ForeColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+            $kpi4.Sub.Text = 'Google OAuth: Conectado'
+            $btnRevokeGoogle.Enabled = $true
         } else {
-            $lblMailSt.Text = "SIN CONFIGURAR. Pulse 'Configurar Gmail' y pegue su Contrasena de Aplicacion."
+            $lblMailSt.Text = "SIN CONECTAR. Pulse 'Conectar Google' para autorizar solo drive.file + gmail.send."
             $lblMailSt.ForeColor = [System.Drawing.Color]::FromArgb(217, 119, 6)
+            $kpi4.Sub.Text = 'Google OAuth: Pendiente'
+            $btnRevokeGoogle.Enabled = $false
         }
+
         $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
         if (-not $txtZipName.Text.Trim()) {
             $leaf = if ($script:raiz) { Split-Path $script:raiz -Leaf } else { "CERTIFICADOS $mOrig $aOrig" }
@@ -1593,26 +1604,54 @@ function Append-CloudLog([string]$msg) {
     [System.Windows.Forms.Application]::DoEvents()
 }
 
-$btnOpenDriveWeb.Add_Click({ Start-Process 'https://drive.google.com/drive/folders/1q9ntLBVal9W9IBVFAgoF66fr4AbVombK' })
+$btnOpenDriveWeb.Add_Click({ Start-Process $script:driveFolderUrl })
 
-$btnConnectDrive.Add_Click({
-    $btnConnectDrive.Enabled = $false; $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    try {
-        Append-CloudLog 'Iniciando instalacion/conexion con Google Drive (rclone)...'
-        $cb = { param($st,$pct,$det); $progCloud.Value = [Math]::Min($pct,100); Append-CloudLog "$st ($pct%): $det" }
-        & $respaldoScript -Accion ConectarDrive -OnProgress $cb | Out-Null
-        Refresh-CloudStatus
-        [System.Windows.Forms.MessageBox]::Show($form, 'Google Drive conectado correctamente a tu carpeta CERTIFICADOS PAPA.', 'Conectado', 'OK', 'Information') | Out-Null
-    } catch {
-        Append-CloudLog "ERROR: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show($form, "No se pudo conectar Drive:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
-    } finally {
-        $btnConnectDrive.Enabled = $true; $form.Cursor = [System.Windows.Forms.Cursors]::Default
+$btnGuideOAuth.Add_Click({ Show-GoogleCloudGuideDialog })
+
+$btnImportCreds.Add_Click({
+    $ofd = New-Object System.Windows.Forms.OpenFileDialog
+    $ofd.Title = 'Seleccionar archivo client_secret_*.json de Google Cloud'
+    $ofd.Filter = 'Credenciales OAuth Google (*.json)|*.json'
+    if ($ofd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        try {
+            & $respaldoScript -Accion ImportarCredenciales -CredentialsJsonPath $ofd.FileName | Out-Null
+            Append-CloudLog "Credenciales OAuth 2.0 importadas y cifradas con Windows DPAPI."
+            Refresh-CloudStatus
+            [System.Windows.Forms.MessageBox]::Show($form, "Credenciales cargadas y cifradas correctamente.`r`nAhora pulse 'Conectar Google' en el Paso 2.", 'Listo', 'OK', 'Information') | Out-Null
+        } catch {
+            Append-CloudLog "ERROR importando credenciales: $($_.Exception.Message)"
+            [System.Windows.Forms.MessageBox]::Show($form, "Error al cargar archivo JSON:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        }
     }
 })
 
-$btnConfigMail.Add_Click({
-    if (Show-GmailConfigDialog) { Refresh-CloudStatus }
+$btnConnectGoogle.Add_Click({
+    $btnConnectGoogle.Enabled = $false; $btnImportCreds.Enabled = $false; $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        Append-CloudLog 'Iniciando autorizacion OAuth 2.0 + PKCE (permisos minimos: drive.file + gmail.send)...'
+        $cb = { param($st,$pct,$det); $progCloud.Value = [Math]::Min($pct,100); Append-CloudLog "$st ($pct%): $det" }
+        & $respaldoScript -Accion ConectarGoogle -OnProgress $cb | Out-Null
+        Refresh-CloudStatus
+        [System.Windows.Forms.MessageBox]::Show($form, "¡Cuenta de Google conectada de forma segura (OAuth 2.0 + PKCE)!`r`n`r`nPermisos otorgados:`r`n- drive.file (solo archivos subidos por esta app)`r`n- gmail.send (solo envio de correos, sin lectura de bandeja)", 'Conectado', 'OK', 'Information') | Out-Null
+    } catch {
+        Append-CloudLog "ERROR OAuth: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "No se pudo conectar la cuenta de Google:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnConnectGoogle.Enabled = $true; $btnImportCreds.Enabled = $true; $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
+$btnRevokeGoogle.Add_Click({
+    $ans = [System.Windows.Forms.MessageBox]::Show($form, "¿Revocar el acceso OAuth 2.0 en Google y eliminar los tokens guardados en este PC?", 'Revocar Acceso', 'YesNo', 'Question')
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    try {
+        & $respaldoScript -Accion DesconectarGoogle | Out-Null
+        Append-CloudLog 'Sesion OAuth revocada en Google y tokens locales eliminados.'
+        Refresh-CloudStatus
+        [System.Windows.Forms.MessageBox]::Show($form, 'Acceso revocado y tokens eliminados correctamente.', 'Desconectado', 'OK', 'Information') | Out-Null
+    } catch {
+        Append-CloudLog "ERROR revocando: $($_.Exception.Message)"
+    }
 })
 
 $btnTestMail.Add_Click({
@@ -1652,7 +1691,7 @@ $btnRunCloud.Add_Click({
     $ans = [System.Windows.Forms.MessageBox]::Show($form, "¿Confirmar proceso de respaldo?`r`n`r`n$modoDesc", 'Confirmar Respaldo y Envio', 'YesNo', 'Question')
     if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
-    $btnRunCloud.Enabled = $false; $btnConnectDrive.Enabled = $false; $btnConfigMail.Enabled = $false
+    $btnRunCloud.Enabled = $false; $btnConnectGoogle.Enabled = $false; $btnImportCreds.Enabled = $false
     $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
     $progCloud.Value = 0
     $swCloud = [System.Diagnostics.Stopwatch]::StartNew()
@@ -1690,7 +1729,7 @@ $btnRunCloud.Add_Click({
         Append-CloudLog "ERROR: $($_.Exception.Message)"
         [System.Windows.Forms.MessageBox]::Show($form, "Error en el proceso:`r`n`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
     } finally {
-        $btnRunCloud.Enabled = $true; $btnConnectDrive.Enabled = $true; $btnConfigMail.Enabled = $true
+        $btnRunCloud.Enabled = $true; $btnConnectGoogle.Enabled = $true; $btnImportCreds.Enabled = $true
         $form.Cursor = [System.Windows.Forms.Cursors]::Default
     }
 })

@@ -40,7 +40,7 @@ $dstTools = Join-Path $installDir '_herramientas'
 if (-not (Test-Path -LiteralPath $dstTools)) { New-Item -ItemType Directory -Path $dstTools -Force | Out-Null }
 
 # Copiar solo scripts y recursos sin tocar configuracion/credenciales previas si existian
-$protected = @('mi-config.json', 'rclone.conf')
+$protected = @('mi-config.json', 'google-oauth-secure.json', 'rclone.conf')
 Get-ChildItem -LiteralPath (Join-Path $srcRoot '_herramientas') -File | ForEach-Object {
     if ($protected -contains $_.Name.ToLowerInvariant()) { return }
     Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dstTools $_.Name) -Force
