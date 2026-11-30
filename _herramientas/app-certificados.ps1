@@ -13,10 +13,12 @@ $ErrorActionPreference = 'Stop'
 $tools = $PSScriptRoot
 $proj = Split-Path $tools -Parent
 $configFile = Join-Path $tools 'ruta-certificados.txt'
+$actualizadorScript = Join-Path $tools 'actualizador.ps1'
 
 $meses = @('ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE')
 $script:raiz = ''
 $script:suppressEvents = $true
+$script:pendingUpdate = $null
 
 function Select-CertificatesFolder([string]$initialDir = '') {
     $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
@@ -522,6 +524,59 @@ $form.StartPosition = 'CenterScreen'
 $form.BackColor = [System.Drawing.Color]::FromArgb(245, 247, 250)
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 
+# Banner discreto de actualizaciones (Modo A)
+$pnlUpdateBanner = New-Object System.Windows.Forms.Panel
+$pnlUpdateBanner.Dock = 'Top'
+$pnlUpdateBanner.Height = 42
+$pnlUpdateBanner.BackColor = [System.Drawing.Color]::FromArgb(219, 234, 254)
+$pnlUpdateBanner.Padding = New-Object System.Windows.Forms.Padding(14, 6, 10, 6)
+$pnlUpdateBanner.Visible = $false
+$form.Controls.Add($pnlUpdateBanner)
+
+$btnDismissUpdate = New-Object System.Windows.Forms.Button
+$btnDismissUpdate.Text = 'X'
+$btnDismissUpdate.Dock = 'Right'; $btnDismissUpdate.Width = 30
+$btnDismissUpdate.FlatStyle = 'Flat'; $btnDismissUpdate.FlatAppearance.BorderSize = 0
+$btnDismissUpdate.BackColor = [System.Drawing.Color]::FromArgb(219, 234, 254)
+$btnDismissUpdate.ForeColor = [System.Drawing.Color]::FromArgb(30, 58, 138)
+$btnDismissUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnDismissUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnDismissUpdate)
+
+$btnViewUpdate = New-Object System.Windows.Forms.Button
+$btnViewUpdate.Text = 'Ver novedades'
+$btnViewUpdate.Dock = 'Right'; $btnViewUpdate.Width = 114
+$btnViewUpdate.FlatStyle = 'Flat'
+$btnViewUpdate.BackColor = [System.Drawing.Color]::White
+$btnViewUpdate.ForeColor = [System.Drawing.Color]::FromArgb(30, 58, 138)
+$btnViewUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$btnViewUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnViewUpdate)
+
+$btnDoUpdate = New-Object System.Windows.Forms.Button
+$btnDoUpdate.Text = 'Actualizar ahora'
+$btnDoUpdate.Dock = 'Right'; $btnDoUpdate.Width = 138
+$btnDoUpdate.BackColor = [System.Drawing.Color]::FromArgb(25, 135, 60)
+$btnDoUpdate.ForeColor = [System.Drawing.Color]::White
+$btnDoUpdate.FlatStyle = 'Flat'; $btnDoUpdate.FlatAppearance.BorderSize = 0
+$btnDoUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnDoUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlUpdateBanner.Controls.Add($btnDoUpdate)
+
+$lblUpdateBanner = New-Object System.Windows.Forms.Label
+$lblUpdateBanner.Text = 'Nueva version disponible'
+$lblUpdateBanner.Dock = 'Fill'; $lblUpdateBanner.TextAlign = 'MiddleLeft'
+$lblUpdateBanner.ForeColor = [System.Drawing.Color]::FromArgb(30, 58, 138)
+$lblUpdateBanner.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$pnlUpdateBanner.Controls.Add($lblUpdateBanner)
+
+# Contenedor del cuerpo principal para que el banner superior nunca tape nada
+$bodyHost = New-Object System.Windows.Forms.Panel
+$bodyHost.Dock = 'Fill'
+$bodyHost.BackColor = [System.Drawing.Color]::FromArgb(245, 247, 250)
+$form.Controls.Add($bodyHost)
+$bodyHost.BringToFront()
+
 # Panel Superior: Seleccion y Resumen Claro
 $pnlTop = New-Object System.Windows.Forms.Panel
 $pnlTop.Location = New-Object System.Drawing.Point(14, 12)
@@ -529,7 +584,7 @@ $pnlTop.Size = New-Object System.Drawing.Size(1036, 140)
 $pnlTop.Anchor = 'Top, Left, Right'
 $pnlTop.BackColor = [System.Drawing.Color]::White
 $pnlTop.BorderStyle = 'FixedSingle'
-$form.Controls.Add($pnlTop)
+$bodyHost.Controls.Add($pnlTop)
 
 $lblTitle = New-Object System.Windows.Forms.Label
 $lblTitle.Text = '1. Mes anterior (origen):'
@@ -588,9 +643,20 @@ $lblTargetInfo = New-Object System.Windows.Forms.Label
 $lblTargetInfo.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
 $lblTargetInfo.ForeColor = [System.Drawing.Color]::FromArgb(15, 82, 186)
 $lblTargetInfo.Location = New-Object System.Drawing.Point(14, 56)
-$lblTargetInfo.Size = New-Object System.Drawing.Size(1008, 34)
+$lblTargetInfo.Size = New-Object System.Drawing.Size(850, 34)
 $lblTargetInfo.Anchor = 'Top, Left, Right'
 $pnlTop.Controls.Add($lblTargetInfo)
+
+$btnCheckUpdate = New-Object System.Windows.Forms.Button
+$btnCheckUpdate.Text = 'Buscar actualizaciones'
+$btnCheckUpdate.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+$btnCheckUpdate.FlatStyle = 'Flat'
+$btnCheckUpdate.BackColor = [System.Drawing.Color]::FromArgb(241, 245, 249)
+$btnCheckUpdate.ForeColor = [System.Drawing.Color]::FromArgb(51, 65, 85)
+$btnCheckUpdate.Location = New-Object System.Drawing.Point(875, 55)
+$btnCheckUpdate.Size = New-Object System.Drawing.Size(148, 28)
+$btnCheckUpdate.Anchor = 'Top, Right'
+$pnlTop.Controls.Add($btnCheckUpdate)
 
 $lblSummaryInfo = New-Object System.Windows.Forms.Label
 $lblSummaryInfo.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Regular)
@@ -609,7 +675,7 @@ $btnSimular.ForeColor = [System.Drawing.Color]::White
 $btnSimular.FlatStyle = 'Flat'
 $btnSimular.Location = New-Object System.Drawing.Point(14, 162)
 $btnSimular.Size = New-Object System.Drawing.Size(222, 52)
-$form.Controls.Add($btnSimular)
+$bodyHost.Controls.Add($btnSimular)
 
 $btnGenerar = New-Object System.Windows.Forms.Button
 $btnGenerar.Text = 'PASO 2: Crear Certificados'
@@ -619,7 +685,7 @@ $btnGenerar.ForeColor = [System.Drawing.Color]::White
 $btnGenerar.FlatStyle = 'Flat'
 $btnGenerar.Location = New-Object System.Drawing.Point(246, 162)
 $btnGenerar.Size = New-Object System.Drawing.Size(232, 52)
-$form.Controls.Add($btnGenerar)
+$bodyHost.Controls.Add($btnGenerar)
 
 $btnNuevaEmp = New-Object System.Windows.Forms.Button
 $btnNuevaEmp.Text = '+ Nueva Empresa / Sucursal'
@@ -629,7 +695,7 @@ $btnNuevaEmp.ForeColor = [System.Drawing.Color]::White
 $btnNuevaEmp.FlatStyle = 'Flat'
 $btnNuevaEmp.Location = New-Object System.Drawing.Point(488, 162)
 $btnNuevaEmp.Size = New-Object System.Drawing.Size(218, 52)
-$form.Controls.Add($btnNuevaEmp)
+$bodyHost.Controls.Add($btnNuevaEmp)
 
 $btnCarpeta = New-Object System.Windows.Forms.Button
 $btnCarpeta.Text = 'Abrir Carpeta'
@@ -637,7 +703,7 @@ $btnCarpeta.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawin
 $btnCarpeta.BackColor = [System.Drawing.Color]::FromArgb(230, 235, 242)
 $btnCarpeta.Location = New-Object System.Drawing.Point(716, 162)
 $btnCarpeta.Size = New-Object System.Drawing.Size(150, 52)
-$form.Controls.Add($btnCarpeta)
+$bodyHost.Controls.Add($btnCarpeta)
 
 $btnDeshacer = New-Object System.Windows.Forms.Button
 $btnDeshacer.Text = 'Deshacer Mes Creado'
@@ -647,7 +713,7 @@ $btnDeshacer.ForeColor = [System.Drawing.Color]::FromArgb(160, 20, 20)
 $btnDeshacer.FlatStyle = 'Flat'
 $btnDeshacer.Location = New-Object System.Drawing.Point(876, 162)
 $btnDeshacer.Size = New-Object System.Drawing.Size(174, 52)
-$form.Controls.Add($btnDeshacer)
+$bodyHost.Controls.Add($btnDeshacer)
 
 # Barra de progreso y estado
 $lblStatus = New-Object System.Windows.Forms.Label
@@ -656,14 +722,14 @@ $lblStatus.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing
 $lblStatus.Location = New-Object System.Drawing.Point(14, 224)
 $lblStatus.Size = New-Object System.Drawing.Size(1036, 26)
 $lblStatus.Anchor = 'Top, Left, Right'
-$form.Controls.Add($lblStatus)
+$bodyHost.Controls.Add($lblStatus)
 
 $prog = New-Object System.Windows.Forms.ProgressBar
 $prog.Location = New-Object System.Drawing.Point(14, 254)
 $prog.Size = New-Object System.Drawing.Size(1036, 20)
 $prog.Anchor = 'Top, Left, Right'
 $prog.Style = 'Continuous'
-$form.Controls.Add($prog)
+$bodyHost.Controls.Add($prog)
 
 # Tabla de vista previa y resultados
 $grid = New-Object System.Windows.Forms.DataGridView
@@ -708,7 +774,7 @@ $grid.Columns['FolioAnt'].FillWeight = 11
 $grid.Columns['FolioNuevo'].FillWeight = 11
 $grid.Columns['Estado'].FillWeight = 19
 foreach ($col in $grid.Columns) { $col.SortMode = 'NotSortable' }
-$form.Controls.Add($grid)
+$bodyHost.Controls.Add($grid)
 
 function Set-BusyBanner([string]$msg, [int]$val = 0, [int]$max = 100) {
     $lblStatus.BackColor = [System.Drawing.Color]::FromArgb(255, 243, 190)
@@ -1275,6 +1341,97 @@ $btnDeshacer.Add_Click({
     }
 })
 
+# ==================== ACTUALIZACIONES (MODO A - GITHUB RELEASES) ====================
+function Show-UpdateBanner($updInfo) {
+    if (-not $updInfo -or -not $updInfo.Disponible) { return }
+    $script:pendingUpdate = $updInfo
+    $lblUpdateBanner.Text = "Nueva version disponible: $($updInfo.VersionRemota) (actual: $($updInfo.VersionLocal)) - Hay mejoras listas para instalar."
+    $pnlUpdateBanner.Visible = $true
+}
+
+function Start-BackgroundUpdateCheck([bool]$manual = $false) {
+    if (-not (Test-Path -LiteralPath $actualizadorScript)) { return }
+    if ($manual) { $btnCheckUpdate.Text = 'Buscando...'; $btnCheckUpdate.Enabled = $false }
+
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($scriptPath)
+        & $scriptPath -Accion Comprobar -Canal 'main' -TimeoutSec 6
+    }).AddArgument($actualizadorScript)
+    $handle = $ps.BeginInvoke()
+
+    $tmr = New-Object System.Windows.Forms.Timer
+    $tmr.Interval = 350
+    $tmr.Tag = @{ PS = $ps; Handle = $handle; Manual = $manual }
+    $tmr.Add_Tick({
+        param($s, $e)
+        $st = $s.Tag
+        if (-not $st.Handle.IsCompleted) { return }
+        $s.Stop(); $s.Dispose()
+        $res = $null
+        try {
+            $out = $st.PS.EndInvoke($st.Handle)
+            if ($out -and $out.Count -gt 0) { $res = $out[$out.Count - 1] }
+        } catch {} finally { $st.PS.Dispose() }
+
+        if ($st.Manual) {
+            $btnCheckUpdate.Text = 'Buscar actualizaciones'
+            $btnCheckUpdate.Enabled = $true
+        }
+        if ($res -and $res.Disponible) {
+            Show-UpdateBanner $res
+        } elseif ($st.Manual) {
+            if ($res -and $res.Error) {
+                [System.Windows.Forms.MessageBox]::Show($form, "No se pudo consultar actualizaciones en GitHub:`r`n$($res.Error)", 'Actualizaciones', 'OK', 'Warning') | Out-Null
+            } else {
+                $verLoc = if ($res) { $res.VersionLocal } else { 'actual' }
+                [System.Windows.Forms.MessageBox]::Show($form, "Su aplicacion ya esta actualizada ($verLoc).", 'Sin actualizaciones', 'OK', 'Information') | Out-Null
+            }
+        }
+    })
+    $tmr.Start()
+}
+
+$btnCheckUpdate.Add_Click({ Start-BackgroundUpdateCheck $true })
+$btnDismissUpdate.Add_Click({ $pnlUpdateBanner.Visible = $false })
+$btnViewUpdate.Add_Click({
+    $url = if ($script:pendingUpdate -and $script:pendingUpdate.HtmlUrl) { $script:pendingUpdate.HtmlUrl } else { 'https://github.com/T0G0D-ED/script-certificados/releases/latest' }
+    Start-Process $url
+})
+$btnDoUpdate.Add_Click({
+    if (-not $script:pendingUpdate) { return }
+    $u = $script:pendingUpdate
+    $ans = [System.Windows.Forms.MessageBox]::Show(
+        $form,
+        "¿Desea actualizar a la version $($u.VersionRemota)?`r`n`r`nSus certificados y carpetas NO se modificaran.`r`nLa aplicacion se reiniciara automaticamente al terminar.",
+        'Actualizar Aplicacion',
+        'YesNo',
+        'Question'
+    )
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    $btnDoUpdate.Enabled = $false; $btnDoUpdate.Text = 'Actualizando...'
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    [System.Windows.Forms.Application]::DoEvents()
+    try {
+        $r = & $actualizadorScript -Accion Aplicar -Canal 'main'
+        if ($r.Actualizado) {
+            [System.Windows.Forms.MessageBox]::Show($form, "$($r.Mensaje)`r`nLa aplicacion se reiniciara ahora.", 'Actualizacion Completada', 'OK', 'Information') | Out-Null
+            $psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+            Start-Process -FilePath $psExe -ArgumentList "-Sta -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -WorkingDirectory $proj
+            $form.Close()
+        } else {
+            $pnlUpdateBanner.Visible = $false
+            [System.Windows.Forms.MessageBox]::Show($form, $r.Mensaje, 'Actualizaciones', 'OK', 'Information') | Out-Null
+        }
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show($form, "No se pudo completar la actualizacion:`r`n`r`n$($_.Exception.Message)", 'Error al Actualizar', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnDoUpdate.Enabled = $true; $btnDoUpdate.Text = 'Actualizar ahora'
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
 # Inicializacion segura al mostrarse la ventana (sin disparos falsos de eventos)
 $form.Add_Shown({
     try {
@@ -1286,6 +1443,8 @@ $form.Add_Shown({
     $form.Activate()
     $form.TopMost = $false
     [System.Windows.Forms.Application]::DoEvents()
+
+    Start-BackgroundUpdateCheck $false
 
     if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
         [System.Windows.Forms.MessageBox]::Show(
