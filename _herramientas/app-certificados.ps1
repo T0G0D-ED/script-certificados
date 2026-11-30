@@ -13,38 +13,55 @@ $ErrorActionPreference = 'Stop'
 $tools = $PSScriptRoot
 $proj = Split-Path $tools -Parent
 $configFile = Join-Path $tools 'ruta-certificados.txt'
+$myCfgPath = Join-Path $tools 'mi-config.json'
+$respaldoScript = Join-Path $tools 'respaldo-drive-correo.ps1'
 
 $meses = @('ENERO','FEBRERO','MARZO','ABRIL','MAYO','JUNIO','JULIO','AGOSTO','SEPTIEMBRE','OCTUBRE','NOVIEMBRE','DICIEMBRE')
 $script:raiz = ''
 $script:suppressEvents = $true
+$script:allGridItems = @()
+$script:lastTimeText = 'Sin ejecutar'
+$script:darkMode = $false
+$script:currentView = 'Certificados'
 
-function Select-CertificatesFolder([string]$initialDir = '') {
-    $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
-    $fbd.Description = 'Seleccione la carpeta principal donde estan las empresas y sus certificados (por ejemplo: CERTIFICADOS DICIEMBRE 2026)'
-    $fbd.ShowNewFolderButton = $false
-    if ($initialDir -and (Test-Path -LiteralPath $initialDir)) {
-        $fbd.SelectedPath = $initialDir
+function Get-UiConfig() {
+    $def = [ordered]@{
+        DriveFolderId = '1q9ntLBVal9W9IBVFAgoF66fr4AbVombK'
+        DriveFolderUrl = 'https://drive.google.com/drive/folders/1q9ntLBVal9W9IBVFAgoF66fr4AbVombK'
+        GmailFrom = 'parra2002@gmail.com'
+        EmailPapa = 'fumiclean@gmail.com'
+        EmailPrueba = 'parra2002@gmail.com'
+        GmailAppPasswordDpapi = ''
+        Theme = 'Light'
     }
-    if ($fbd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
-        $sel = $fbd.SelectedPath.TrimEnd('\')
-        [IO.File]::WriteAllText($configFile, $sel, (New-Object Text.UTF8Encoding($false)))
-        return $sel
+    if (Test-Path -LiteralPath $myCfgPath) {
+        try {
+            $loaded = Get-Content -Raw -LiteralPath $myCfgPath | ConvertFrom-Json
+            foreach ($k in @($def.Keys)) {
+                if ($null -ne $loaded.$k -and "$($loaded.$k)" -ne '') { $def[$k] = $loaded.$k }
+            }
+        } catch {}
     }
-    return ''
+    return [pscustomobject]$def
 }
+
+function Save-UiTheme([bool]$isDark) {
+    $cfg = Get-UiConfig
+    $cfg.Theme = if ($isDark) { 'Dark' } else { 'Light' }
+    [System.IO.File]::WriteAllText($myCfgPath, ($cfg | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+$initCfg = Get-UiConfig
+$script:darkMode = ($initCfg.Theme -eq 'Dark')
 
 if (Test-Path -LiteralPath $configFile) {
     $saved = (Get-Content -LiteralPath $configFile -TotalCount 1 -ErrorAction SilentlyContinue)
     if ($saved) { $saved = $saved.Trim() }
-    if ($saved -and (Test-Path -LiteralPath $saved)) {
-        $script:raiz = $saved.TrimEnd('\')
-    }
+    if ($saved -and (Test-Path -LiteralPath $saved)) { $script:raiz = $saved.TrimEnd('\') }
 }
 if (-not $script:raiz) {
     $cand = Get-ChildItem -LiteralPath $proj -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^CERTIFICADOS' } | Select-Object -First 1
-    if ($cand) {
-        $script:raiz = $cand.FullName.TrimEnd('\')
-    }
+    if ($cand) { $script:raiz = $cand.FullName.TrimEnd('\') }
 }
 
 function Format-Folio([int]$n) {
@@ -55,9 +72,7 @@ function Format-Folio([int]$n) {
 
 function Format-Duration([TimeSpan]$ts) {
     $totalSec = [int][Math]::Round($ts.TotalSeconds)
-    if ($totalSec -lt 60) {
-        return "$totalSec seg"
-    }
+    if ($totalSec -lt 60) { return "$totalSec seg" }
     $mins = [int][Math]::Floor($totalSec / 60)
     $secs = $totalSec % 60
     return "$mins min $secs seg"
@@ -66,11 +81,8 @@ function Format-Duration([TimeSpan]$ts) {
 function Get-NextMonth([string]$mes, [int]$anio) {
     $idx = [array]::IndexOf($meses, $mes.ToUpperInvariant())
     if ($idx -lt 0) { $idx = 0 }
-    if ($idx -eq 11) {
-        return @{ Mes = 'ENERO'; Anio = ($anio + 1) }
-    } else {
-        return @{ Mes = $meses[$idx + 1]; Anio = $anio }
-    }
+    if ($idx -eq 11) { return @{ Mes = 'ENERO'; Anio = ($anio + 1) } }
+    return @{ Mes = $meses[$idx + 1]; Anio = $anio }
 }
 
 function Get-MonthFromName([string]$name) {
@@ -84,11 +96,8 @@ function Get-MonthFromName([string]$name) {
 function Get-NewFileName([string]$fileName, [string]$origMes, [string]$destMes, [int]$origAnio, [int]$destAnio) {
     $n = [regex]::Replace($fileName, $origMes, $destMes, 'IgnoreCase')
     if ($origAnio -ne $destAnio) {
-        if ($n -match "$origAnio") {
-            $n = $n.Replace("$origAnio", "$destAnio")
-        } elseif ($n -match "$($origAnio - 1)") {
-            $n = $n.Replace("$($origAnio - 1)", "$destAnio")
-        }
+        if ($n -match "$origAnio") { $n = $n.Replace("$origAnio", "$destAnio") }
+        elseif ($n -match "$($origAnio - 1)") { $n = $n.Replace("$($origAnio - 1)", "$destAnio") }
     }
     return $n
 }
@@ -97,21 +106,14 @@ function Get-MonthFilesOnDisk([string]$mes, [int]$anio) {
     if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) { return @() }
     $mUp = $mes.ToUpperInvariant()
     return @(Get-ChildItem -LiteralPath $script:raiz -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Directory.Name -eq "$anio" -and
-        $_.Extension -match '^\.docx?$' -and
-        $_.Name -notmatch '^~' -and
-        (Get-MonthFromName $_.Name) -eq $mUp
+        $_.Directory.Name -eq "$anio" -and $_.Extension -match '^\.docx?$' -and $_.Name -notmatch '^~' -and (Get-MonthFromName $_.Name) -eq $mUp
     })
 }
 
-# Detecta automaticamente el ultimo (Anio, Mes) REAL en la carpeta seleccionada (sin depender de CSVs viejos/vacios)
 function Find-LatestBaseMonth() {
-    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
-        return @{ Mes = 'NOVIEMBRE'; Anio = 2026; Count = 0 }
-    }
+    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) { return @{ Mes = 'NOVIEMBRE'; Anio = 2026; Count = 0 } }
     $yearDirs = @(Get-ChildItem -LiteralPath $script:raiz -Recurse -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}$' })
     $years = @($yearDirs | ForEach-Object { [int]$_.Name } | Sort-Object -Unique -Descending)
-
     $fallback = $null
     foreach ($y in $years) {
         $files = @(Get-ChildItem -LiteralPath $script:raiz -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
@@ -120,19 +122,14 @@ function Find-LatestBaseMonth() {
         for ($mIdx = 11; $mIdx -ge 0; $mIdx--) {
             $mName = $meses[$mIdx]
             $cnt = @($files | Where-Object { (Get-MonthFromName $_.Name) -eq $mName }).Count
-            if ($cnt -ge 50) {
-                return @{ Mes = $mName; Anio = $y; Count = $cnt }
-            }
-            if ($cnt -gt 0 -and -not $fallback) {
-                $fallback = @{ Mes = $mName; Anio = $y; Count = $cnt }
-            }
+            if ($cnt -ge 50) { return @{ Mes = $mName; Anio = $y; Count = $cnt } }
+            if ($cnt -gt 0 -and -not $fallback) { $fallback = @{ Mes = $mName; Anio = $y; Count = $cnt } }
         }
     }
     if ($fallback) { return $fallback }
     return @{ Mes = 'NOVIEMBRE'; Anio = 2026; Count = 0 }
 }
 
-# Comprueba si el inventario CSV existe, tiene filas y corresponde a los archivos reales actuales de $script:raiz
 function Test-InventoryValid([string]$invPath, [string]$mes, [int]$anio) {
     if (-not (Test-Path -LiteralPath $invPath)) { return $false }
     $csvRows = @(Import-Csv -LiteralPath $invPath)
@@ -147,40 +144,47 @@ function Test-InventoryValid([string]$invPath, [string]$mes, [int]$anio) {
     return $true
 }
 
-# Ventana para pedir folio manual si algun documento no lo tiene
+function Select-CertificatesFolder([string]$initialDir = '') {
+    $fbd = New-Object System.Windows.Forms.FolderBrowserDialog
+    $fbd.Description = 'Seleccione la carpeta principal donde estan las empresas y sus certificados'
+    $fbd.ShowNewFolderButton = $false
+    if ($initialDir -and (Test-Path -LiteralPath $initialDir)) { $fbd.SelectedPath = $initialDir }
+    if ($fbd.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
+        $sel = $fbd.SelectedPath.TrimEnd('\')
+        [IO.File]::WriteAllText($configFile, $sel, (New-Object Text.UTF8Encoding($false)))
+        return $sel
+    }
+    return ''
+}
+
 function Request-ManualFolio([string]$relPath, [string]$fileName) {
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = 'Ingresar Folio Manualmente'
     $dlg.Size = New-Object System.Drawing.Size(640, 295)
     $dlg.StartPosition = 'CenterParent'
     $dlg.FormBorderStyle = 'FixedDialog'
-    $dlg.MaximizeBox = $false
-    $dlg.MinimizeBox = $false
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 
     $lbl1 = New-Object System.Windows.Forms.Label
-    $lbl1.Text = "No se pudo detectar automaticamente el folio en este documento:`r`n$relPath"
-    $lbl1.Location = New-Object System.Drawing.Point(20, 20)
-    $lbl1.Size = New-Object System.Drawing.Size(590, 70)
+    $lbl1.Text = "No se pudo detectar automaticamente el folio en:`r`n$relPath"
+    $lbl1.Location = New-Object System.Drawing.Point(20, 20); $lbl1.Size = New-Object System.Drawing.Size(590, 68)
     $dlg.Controls.Add($lbl1)
 
     $lbl2 = New-Object System.Windows.Forms.Label
-    $lbl2.Text = 'Escriba el numero de folio (por ejemplo 37.850):'
-    $lbl2.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $lbl2.Location = New-Object System.Drawing.Point(20, 100)
-    $lbl2.Size = New-Object System.Drawing.Size(580, 30)
+    $lbl2.Text = 'Escriba el numero de folio (ej. 37.850):'
+    $lbl2.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $lbl2.Location = New-Object System.Drawing.Point(20, 96); $lbl2.Size = New-Object System.Drawing.Size(580, 28)
     $dlg.Controls.Add($lbl2)
 
     $txt = New-Object System.Windows.Forms.TextBox
-    $txt.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
-    $txt.Location = New-Object System.Drawing.Point(20, 135)
-    $txt.Size = New-Object System.Drawing.Size(260, 40)
+    $txt.Font = New-Object System.Drawing.Font('Segoe UI', 15, [System.Drawing.FontStyle]::Bold)
+    $txt.Location = New-Object System.Drawing.Point(20, 130); $txt.Size = New-Object System.Drawing.Size(250, 38)
     $dlg.Controls.Add($txt)
 
     $btnOpen = New-Object System.Windows.Forms.Button
     $btnOpen.Text = 'Abrir documento en Word'
-    $btnOpen.Location = New-Object System.Drawing.Point(300, 135)
-    $btnOpen.Size = New-Object System.Drawing.Size(290, 40)
+    $btnOpen.Location = New-Object System.Drawing.Point(290, 130); $btnOpen.Size = New-Object System.Drawing.Size(300, 38)
     $btnOpen.Add_Click({
         $full = Join-Path $script:raiz $relPath.TrimStart('\')
         if (Test-Path -LiteralPath $full) { Start-Process -FilePath $full }
@@ -189,84 +193,131 @@ function Request-ManualFolio([string]$relPath, [string]$fileName) {
 
     $btnOk = New-Object System.Windows.Forms.Button
     $btnOk.Text = 'Guardar Folio'
-    $btnOk.BackColor = [System.Drawing.Color]::FromArgb(34, 139, 34)
-    $btnOk.ForeColor = [System.Drawing.Color]::White
-    $btnOk.FlatStyle = 'Flat'
-    $btnOk.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $btnOk.Location = New-Object System.Drawing.Point(20, 195)
-    $btnOk.Size = New-Object System.Drawing.Size(260, 44)
+    $btnOk.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnOk.ForeColor = [System.Drawing.Color]::White
+    $btnOk.FlatStyle = 'Flat'; $btnOk.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnOk.Location = New-Object System.Drawing.Point(20, 192); $btnOk.Size = New-Object System.Drawing.Size(250, 44)
     $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
-    $dlg.Controls.Add($btnOk)
-    $dlg.AcceptButton = $btnOk
+    $dlg.Controls.Add($btnOk); $dlg.AcceptButton = $btnOk
 
-    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
-        return $txt.Text.Trim()
-    }
+    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { return $txt.Text.Trim() }
     return ''
 }
 
-# Ventana de DOBLE VERIFICACION para Deshacer
 function Confirm-DoubleVerification([string]$mesDest, [int]$anioDest, [int]$cantidad) {
     $msg1 = "ATENCION - PASO 1 DE 2:`r`n`r`n" +
-            "Esta a punto de BORRAR los $cantidad certificados generados del mes de $mesDest $anioDest.`r`n" +
-            "(Los certificados de meses anteriores NO se tocaran).`r`n`r`n" +
-            "¿Esta seguro de que desea continuar al paso de confirmacion final?"
+            "Esta a punto de BORRAR los $cantidad certificados generados de $mesDest $anioDest.`r`n" +
+            "(Los meses anteriores NO se tocaran).`r`n`r`n¿Desea continuar?"
     $r1 = [System.Windows.Forms.MessageBox]::Show($form, $msg1, "Verificacion 1 de 2 - Deshacer $mesDest $anioDest", 'YesNo', 'Warning', 'Button2')
     if ($r1 -ne [System.Windows.Forms.DialogResult]::Yes) { return $false }
 
     $dlg = New-Object System.Windows.Forms.Form
-    $dlg.Text = "Verificacion Final (2 de 2) - Confirmar Borrado de $mesDest $anioDest"
-    $dlg.Size = New-Object System.Drawing.Size(580, 310)
-    $dlg.StartPosition = 'CenterParent'
-    $dlg.FormBorderStyle = 'FixedDialog'
-    $dlg.MaximizeBox = $false
-    $dlg.MinimizeBox = $false
+    $dlg.Text = "Verificacion Final (2 de 2) - Borrar $mesDest $anioDest"
+    $dlg.Size = New-Object System.Drawing.Size(560, 290); $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
     $dlg.BackColor = [System.Drawing.Color]::FromArgb(255, 245, 245)
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 
     $lbl = New-Object System.Windows.Forms.Label
-    $lbl.Text = "PASO 2 DE 2 (SEGURIDAD):`r`nPara confirmar que desea eliminar los $cantidad certificados de $mesDest $anioDest, escriba la palabra BORRAR en el recuadro:"
-    $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $lbl.ForeColor = [System.Drawing.Color]::FromArgb(160, 20, 20)
-    $lbl.Location = New-Object System.Drawing.Point(20, 20)
-    $lbl.Size = New-Object System.Drawing.Size(530, 85)
+    $lbl.Text = "PASO 2 DE 2:`r`nEscriba BORRAR para confirmar la eliminacion de los $cantidad certificados de $mesDest ${anioDest}:"
+    $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $lbl.ForeColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
+    $lbl.Location = New-Object System.Drawing.Point(20, 20); $lbl.Size = New-Object System.Drawing.Size(510, 72)
     $dlg.Controls.Add($lbl)
 
     $txt = New-Object System.Windows.Forms.TextBox
-    $txt.Font = New-Object System.Drawing.Font('Segoe UI', 18, [System.Drawing.FontStyle]::Bold)
-    $txt.Location = New-Object System.Drawing.Point(20, 115)
-    $txt.Size = New-Object System.Drawing.Size(260, 45)
+    $txt.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
+    $txt.Location = New-Object System.Drawing.Point(20, 102); $txt.Size = New-Object System.Drawing.Size(250, 42)
     $dlg.Controls.Add($txt)
 
     $btnConfirm = New-Object System.Windows.Forms.Button
-    $btnConfirm.Text = 'CONFIRMAR BORRADO'
-    $btnConfirm.BackColor = [System.Drawing.Color]::FromArgb(190, 30, 30)
-    $btnConfirm.ForeColor = [System.Drawing.Color]::White
-    $btnConfirm.FlatStyle = 'Flat'
-    $btnConfirm.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $btnConfirm.Location = New-Object System.Drawing.Point(20, 190)
-    $btnConfirm.Size = New-Object System.Drawing.Size(260, 50)
-    $btnConfirm.Enabled = $false
-    $dlg.Controls.Add($btnConfirm)
+    $btnConfirm.Text = 'CONFIRMAR BORRADO'; $btnConfirm.BackColor = [System.Drawing.Color]::FromArgb(220, 38, 38)
+    $btnConfirm.ForeColor = [System.Drawing.Color]::White; $btnConfirm.FlatStyle = 'Flat'
+    $btnConfirm.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnConfirm.Location = New-Object System.Drawing.Point(20, 175); $btnConfirm.Size = New-Object System.Drawing.Size(250, 46)
+    $btnConfirm.Enabled = $false; $dlg.Controls.Add($btnConfirm)
 
     $btnCancel = New-Object System.Windows.Forms.Button
-    $btnCancel.Text = 'Cancelar (No borrar nada)'
-    $btnCancel.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $btnCancel.Location = New-Object System.Drawing.Point(300, 190)
-    $btnCancel.Size = New-Object System.Drawing.Size(245, 50)
-    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $btnCancel.Text = 'Cancelar'; $btnCancel.Location = New-Object System.Drawing.Point(290, 175)
+    $btnCancel.Size = New-Object System.Drawing.Size(235, 46); $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.Controls.Add($btnCancel)
 
-    $txt.Add_TextChanged({
-        $btnConfirm.Enabled = ($txt.Text.Trim().ToUpperInvariant() -eq 'BORRAR')
-    })
+    $txt.Add_TextChanged({ $btnConfirm.Enabled = ($txt.Text.Trim().ToUpperInvariant() -eq 'BORRAR') })
     $btnConfirm.Add_Click({
-        if ($txt.Text.Trim().ToUpperInvariant() -eq 'BORRAR') {
-            $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
-            $dlg.Close()
-        }
+        if ($txt.Text.Trim().ToUpperInvariant() -eq 'BORRAR') { $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close() }
     })
+    return ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK)
+}
 
+function Show-GmailConfigDialog() {
+    $cfg = Get-UiConfig
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'Configurar Correo Gmail (SMTP Seguro)'
+    $dlg.Size = New-Object System.Drawing.Size(620, 390); $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 252)
+    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+
+    $lblH = New-Object System.Windows.Forms.Label
+    $lblH.Text = 'Configuracion de envio automatico desde tu cuenta Gmail'
+    $lblH.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
+    $lblH.ForeColor = [System.Drawing.Color]::FromArgb(30, 64, 175)
+    $lblH.Location = New-Object System.Drawing.Point(20, 16); $lblH.Size = New-Object System.Drawing.Size(570, 30)
+    $dlg.Controls.Add($lblH)
+
+    $lblHelp = New-Object System.Windows.Forms.Label
+    $lblHelp.Text = "La contrasena de aplicacion se guarda CIFRADA solo en este PC (Windows DPAPI) y nunca se sube a GitHub. Crea una en tu cuenta de Google -> Seguridad -> Contrasenas de aplicaciones."
+    $lblHelp.ForeColor = [System.Drawing.Color]::FromArgb(71, 85, 105)
+    $lblHelp.Location = New-Object System.Drawing.Point(20, 50); $lblHelp.Size = New-Object System.Drawing.Size(570, 52)
+    $dlg.Controls.Add($lblHelp)
+
+    $lnkGoogle = New-Object System.Windows.Forms.LinkLabel
+    $lnkGoogle.Text = 'Abrir pagina de Google para crear Contrasena de Aplicacion ->'
+    $lnkGoogle.Location = New-Object System.Drawing.Point(20, 104); $lnkGoogle.Size = New-Object System.Drawing.Size(560, 24)
+    $lnkGoogle.Add_LinkClicked({ Start-Process 'https://myaccount.google.com/apppasswords' })
+    $dlg.Controls.Add($lnkGoogle)
+
+    $lblFrom = New-Object System.Windows.Forms.Label
+    $lblFrom.Text = 'Tu correo Gmail remitente:'; $lblFrom.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblFrom.Location = New-Object System.Drawing.Point(20, 140); $lblFrom.Size = New-Object System.Drawing.Size(560, 22)
+    $dlg.Controls.Add($lblFrom)
+
+    $txtFrom = New-Object System.Windows.Forms.TextBox
+    $txtFrom.Text = $cfg.GmailFrom; $txtFrom.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtFrom.Location = New-Object System.Drawing.Point(20, 164); $txtFrom.Size = New-Object System.Drawing.Size(560, 32)
+    $dlg.Controls.Add($txtFrom)
+
+    $lblPwd = New-Object System.Windows.Forms.Label
+    $lblPwd.Text = 'Contrasena de Aplicacion de Google (16 letras):'; $lblPwd.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblPwd.Location = New-Object System.Drawing.Point(20, 206); $lblPwd.Size = New-Object System.Drawing.Size(560, 22)
+    $dlg.Controls.Add($lblPwd)
+
+    $txtPwd = New-Object System.Windows.Forms.TextBox
+    $txtPwd.UseSystemPasswordChar = $true; $txtPwd.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtPwd.Location = New-Object System.Drawing.Point(20, 230); $txtPwd.Size = New-Object System.Drawing.Size(560, 32)
+    $dlg.Controls.Add($txtPwd)
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text = 'Guardar Cifrado'; $btnSave.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+    $btnSave.ForeColor = [System.Drawing.Color]::White; $btnSave.FlatStyle = 'Flat'
+    $btnSave.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnSave.Location = New-Object System.Drawing.Point(20, 286); $btnSave.Size = New-Object System.Drawing.Size(260, 44)
+    $dlg.Controls.Add($btnSave)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Cerrar'; $btnCancel.Location = New-Object System.Drawing.Point(300, 286)
+    $btnCancel.Size = New-Object System.Drawing.Size(280, 44); $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $dlg.Controls.Add($btnCancel)
+
+    $btnSave.Add_Click({
+        if (-not $txtFrom.Text.Trim() -or -not $txtPwd.Text.Trim()) {
+            [System.Windows.Forms.MessageBox]::Show($dlg, 'Complete ambos campos.', 'Faltan datos', 'OK', 'Warning') | Out-Null
+            return
+        }
+        & $respaldoScript -Accion GuardarCorreo -GmailFrom $txtFrom.Text.Trim() -GmailAppPassword $txtPwd.Text.Trim() | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($dlg, 'Credenciales de Gmail guardadas y cifradas correctamente en este PC.', 'Guardado', 'OK', 'Information') | Out-Null
+        $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
+        $dlg.Close()
+    })
     return ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK)
 }
 
@@ -295,168 +346,88 @@ function Show-NewCompanyOrBranchDialog([string]$mesOrig, [int]$anioOrig) {
 
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = 'Agregar Nueva Empresa o Sucursal'
-    $dlg.Size = New-Object System.Drawing.Size(750, 640)
-    $dlg.MinimumSize = New-Object System.Drawing.Size(700, 480)
-    $dlg.StartPosition = 'CenterParent'
-    $dlg.FormBorderStyle = 'Sizable'
-    $dlg.MaximizeBox = $true
-    $dlg.MinimizeBox = $false
-    $dlg.AutoScroll = $true
-    $dlg.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 252)
-    $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $dlg.Size = New-Object System.Drawing.Size(740, 630); $dlg.MinimumSize = New-Object System.Drawing.Size(680, 480)
+    $dlg.StartPosition = 'CenterParent'; $dlg.AutoScroll = $true
+    $dlg.BackColor = [System.Drawing.Color]::FromArgb(248, 250, 252); $dlg.Font = New-Object System.Drawing.Font('Segoe UI', 11)
 
     $lblHeader = New-Object System.Windows.Forms.Label
-    $lblHeader.Text = "Crear carpeta y primer certificado base en $mesOrig $anioOrig"
+    $lblHeader.Text = "Crear carpeta y certificado inicial en $mesOrig $anioOrig"
     $lblHeader.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
-    $lblHeader.ForeColor = [System.Drawing.Color]::FromArgb(20, 60, 140)
-    $lblHeader.Location = New-Object System.Drawing.Point(22, 16)
-    $lblHeader.Size = New-Object System.Drawing.Size(660, 32)
+    $lblHeader.ForeColor = [System.Drawing.Color]::FromArgb(30, 64, 175)
+    $lblHeader.Location = New-Object System.Drawing.Point(22, 16); $lblHeader.Size = New-Object System.Drawing.Size(660, 30)
     $dlg.Controls.Add($lblHeader)
 
     $rbEmpresa = New-Object System.Windows.Forms.RadioButton
-    $rbEmpresa.Text = 'Crear una EMPRESA NUEVA'
-    $rbEmpresa.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $rbEmpresa.Location = New-Object System.Drawing.Point(25, 58)
-    $rbEmpresa.Size = New-Object System.Drawing.Size(300, 30)
-    $rbEmpresa.Checked = $true
+    $rbEmpresa.Text = 'Crear EMPRESA NUEVA'; $rbEmpresa.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $rbEmpresa.Location = New-Object System.Drawing.Point(24, 56); $rbEmpresa.Size = New-Object System.Drawing.Size(260, 28); $rbEmpresa.Checked = $true
     $dlg.Controls.Add($rbEmpresa)
 
     $rbSucursal = New-Object System.Windows.Forms.RadioButton
-    $rbSucursal.Text = 'Agregar SUCURSAL a empresa existente'
-    $rbSucursal.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $rbSucursal.Location = New-Object System.Drawing.Point(335, 58)
-    $rbSucursal.Size = New-Object System.Drawing.Size(355, 30)
+    $rbSucursal.Text = 'Agregar SUCURSAL a empresa existente'; $rbSucursal.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $rbSucursal.Location = New-Object System.Drawing.Point(300, 56); $rbSucursal.Size = New-Object System.Drawing.Size(370, 28)
     $dlg.Controls.Add($rbSucursal)
 
-    $lblEmp = New-Object System.Windows.Forms.Label
-    $lblEmp.Text = "Nombre de carpeta de la nueva empresa (ej: $nextNum MI EMPRESA):"
-    $lblEmp.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblEmp.Location = New-Object System.Drawing.Point(22, 102)
-    $lblEmp.Size = New-Object System.Drawing.Size(650, 26)
-    $dlg.Controls.Add($lblEmp)
+    $lblEmp = New-Object System.Windows.Forms.Label; $lblEmp.Text = "Carpeta nueva empresa (ej: $nextNum MI EMPRESA):"
+    $lblEmp.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblEmp.Location = New-Object System.Drawing.Point(22, 98); $lblEmp.Size = New-Object System.Drawing.Size(650, 24); $dlg.Controls.Add($lblEmp)
 
-    $txtNuevaEmp = New-Object System.Windows.Forms.TextBox
-    $txtNuevaEmp.Text = "$nextNum "
-    $txtNuevaEmp.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
-    $txtNuevaEmp.Location = New-Object System.Drawing.Point(22, 130)
-    $txtNuevaEmp.Size = New-Object System.Drawing.Size(650, 34)
-    $dlg.Controls.Add($txtNuevaEmp)
+    $txtNuevaEmp = New-Object System.Windows.Forms.TextBox; $txtNuevaEmp.Text = "$nextNum "
+    $txtNuevaEmp.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $txtNuevaEmp.Location = New-Object System.Drawing.Point(22, 124); $txtNuevaEmp.Size = New-Object System.Drawing.Size(650, 32); $dlg.Controls.Add($txtNuevaEmp)
 
-    $cmbEmpExistente = New-Object System.Windows.Forms.ComboBox
-    $cmbEmpExistente.DropDownStyle = 'DropDownList'
-    $cmbEmpExistente.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
-    $cmbEmpExistente.Location = New-Object System.Drawing.Point(22, 130)
-    $cmbEmpExistente.Size = New-Object System.Drawing.Size(650, 34)
-    $cmbEmpExistente.Visible = $false
+    $cmbEmpExistente = New-Object System.Windows.Forms.ComboBox; $cmbEmpExistente.DropDownStyle = 'DropDownList'
+    $cmbEmpExistente.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+    $cmbEmpExistente.Location = New-Object System.Drawing.Point(22, 124); $cmbEmpExistente.Size = New-Object System.Drawing.Size(650, 32); $cmbEmpExistente.Visible = $false
     Get-ChildItem -LiteralPath $script:raiz -Directory -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { [void]$cmbEmpExistente.Items.Add($_.Name) }
     if ($cmbEmpExistente.Items.Count -gt 0) { $cmbEmpExistente.SelectedIndex = 0 }
     $dlg.Controls.Add($cmbEmpExistente)
 
-    $lblSuc = New-Object System.Windows.Forms.Label
-    $lblSuc.Text = 'Nombre de Sucursal (opcional si la empresa no tiene sucursales):'
-    $lblSuc.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblSuc.Location = New-Object System.Drawing.Point(22, 178)
-    $lblSuc.Size = New-Object System.Drawing.Size(650, 26)
-    $dlg.Controls.Add($lblSuc)
+    $lblSuc = New-Object System.Windows.Forms.Label; $lblSuc.Text = 'Nombre de Sucursal (opcional en empresa nueva):'
+    $lblSuc.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblSuc.Location = New-Object System.Drawing.Point(22, 170); $lblSuc.Size = New-Object System.Drawing.Size(650, 24); $dlg.Controls.Add($lblSuc)
+    $txtSucursal = New-Object System.Windows.Forms.TextBox; $txtSucursal.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtSucursal.Location = New-Object System.Drawing.Point(22, 196); $txtSucursal.Size = New-Object System.Drawing.Size(650, 32); $dlg.Controls.Add($txtSucursal)
 
-    $txtSucursal = New-Object System.Windows.Forms.TextBox
-    $txtSucursal.Font = New-Object System.Drawing.Font('Segoe UI', 13)
-    $txtSucursal.Location = New-Object System.Drawing.Point(22, 206)
-    $txtSucursal.Size = New-Object System.Drawing.Size(650, 34)
-    $dlg.Controls.Add($txtSucursal)
+    $lblInm = New-Object System.Windows.Forms.Label; $lblInm.Text = 'Inmueble Tratado (texto en el certificado):'
+    $lblInm.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblInm.Location = New-Object System.Drawing.Point(22, 242); $lblInm.Size = New-Object System.Drawing.Size(650, 24); $dlg.Controls.Add($lblInm)
+    $txtInmueble = New-Object System.Windows.Forms.TextBox; $txtInmueble.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtInmueble.Location = New-Object System.Drawing.Point(22, 268); $txtInmueble.Size = New-Object System.Drawing.Size(650, 32); $dlg.Controls.Add($txtInmueble)
 
-    $lblInm = New-Object System.Windows.Forms.Label
-    $lblInm.Text = 'Inmueble Tratado (aparece dentro del certificado):'
-    $lblInm.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblInm.Location = New-Object System.Drawing.Point(22, 254)
-    $lblInm.Size = New-Object System.Drawing.Size(650, 26)
-    $dlg.Controls.Add($lblInm)
+    $lblDir = New-Object System.Windows.Forms.Label; $lblDir.Text = 'Direccion:'; $lblDir.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblDir.Location = New-Object System.Drawing.Point(22, 314); $lblDir.Size = New-Object System.Drawing.Size(410, 24); $dlg.Controls.Add($lblDir)
+    $txtDireccion = New-Object System.Windows.Forms.TextBox; $txtDireccion.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtDireccion.Location = New-Object System.Drawing.Point(22, 340); $txtDireccion.Size = New-Object System.Drawing.Size(410, 32); $dlg.Controls.Add($txtDireccion)
 
-    $txtInmueble = New-Object System.Windows.Forms.TextBox
-    $txtInmueble.Font = New-Object System.Drawing.Font('Segoe UI', 13)
-    $txtInmueble.Location = New-Object System.Drawing.Point(22, 282)
-    $txtInmueble.Size = New-Object System.Drawing.Size(650, 34)
-    $dlg.Controls.Add($txtInmueble)
+    $lblCom = New-Object System.Windows.Forms.Label; $lblCom.Text = 'Comuna:'; $lblCom.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblCom.Location = New-Object System.Drawing.Point(448, 314); $lblCom.Size = New-Object System.Drawing.Size(224, 24); $dlg.Controls.Add($lblCom)
+    $txtComuna = New-Object System.Windows.Forms.TextBox; $txtComuna.Font = New-Object System.Drawing.Font('Segoe UI', 12)
+    $txtComuna.Location = New-Object System.Drawing.Point(448, 340); $txtComuna.Size = New-Object System.Drawing.Size(224, 32); $dlg.Controls.Add($txtComuna)
 
-    $lblDir = New-Object System.Windows.Forms.Label
-    $lblDir.Text = 'Direccion:'
-    $lblDir.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblDir.Location = New-Object System.Drawing.Point(22, 330)
-    $lblDir.Size = New-Object System.Drawing.Size(410, 26)
-    $dlg.Controls.Add($lblDir)
+    $lblFolio = New-Object System.Windows.Forms.Label; $lblFolio.Text = "Folio para su certificado de $mesOrig $anioOrig (correlativo sugerido):"
+    $lblFolio.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $lblFolio.Location = New-Object System.Drawing.Point(22, 386); $lblFolio.Size = New-Object System.Drawing.Size(650, 24); $dlg.Controls.Add($lblFolio)
+    $txtFolio = New-Object System.Windows.Forms.TextBox; $txtFolio.Text = $suggestedFolio; $txtFolio.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
+    $txtFolio.Location = New-Object System.Drawing.Point(22, 412); $txtFolio.Size = New-Object System.Drawing.Size(220, 34); $dlg.Controls.Add($txtFolio)
 
-    $txtDireccion = New-Object System.Windows.Forms.TextBox
-    $txtDireccion.Font = New-Object System.Drawing.Font('Segoe UI', 13)
-    $txtDireccion.Location = New-Object System.Drawing.Point(22, 358)
-    $txtDireccion.Size = New-Object System.Drawing.Size(410, 34)
-    $dlg.Controls.Add($txtDireccion)
-
-    $lblCom = New-Object System.Windows.Forms.Label
-    $lblCom.Text = 'Comuna:'
-    $lblCom.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblCom.Location = New-Object System.Drawing.Point(450, 330)
-    $lblCom.Size = New-Object System.Drawing.Size(222, 26)
-    $dlg.Controls.Add($lblCom)
-
-    $txtComuna = New-Object System.Windows.Forms.TextBox
-    $txtComuna.Font = New-Object System.Drawing.Font('Segoe UI', 13)
-    $txtComuna.Location = New-Object System.Drawing.Point(450, 358)
-    $txtComuna.Size = New-Object System.Drawing.Size(222, 34)
-    $dlg.Controls.Add($txtComuna)
-
-    $lblFolio = New-Object System.Windows.Forms.Label
-    $lblFolio.Text = "Folio para su certificado de $mesOrig $anioOrig (correlativo sugerido):"
-    $lblFolio.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $lblFolio.Location = New-Object System.Drawing.Point(22, 406)
-    $lblFolio.Size = New-Object System.Drawing.Size(650, 28)
-    $dlg.Controls.Add($lblFolio)
-
-    $txtFolio = New-Object System.Windows.Forms.TextBox
-    $txtFolio.Text = $suggestedFolio
-    $txtFolio.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
-    $txtFolio.Location = New-Object System.Drawing.Point(22, 436)
-    $txtFolio.Size = New-Object System.Drawing.Size(240, 36)
-    $dlg.Controls.Add($txtFolio)
-
-    $chkAbrir = New-Object System.Windows.Forms.CheckBox
-    $chkAbrir.Text = 'Abrir el certificado creado en Word al terminar para revisarlo'
-    $chkAbrir.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-    $chkAbrir.Checked = $true
-    $chkAbrir.Location = New-Object System.Drawing.Point(22, 486)
-    $chkAbrir.Size = New-Object System.Drawing.Size(650, 30)
-    $dlg.Controls.Add($chkAbrir)
+    $chkAbrir = New-Object System.Windows.Forms.CheckBox; $chkAbrir.Text = 'Abrir certificado en Word al terminar'; $chkAbrir.Checked = $true
+    $chkAbrir.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+    $chkAbrir.Location = New-Object System.Drawing.Point(22, 460); $chkAbrir.Size = New-Object System.Drawing.Size(650, 28); $dlg.Controls.Add($chkAbrir)
 
     $rbEmpresa.Add_CheckedChanged({
-        if ($rbEmpresa.Checked) {
-            $lblEmp.Text = "Nombre de carpeta de la nueva empresa (ej: $nextNum MI EMPRESA):"
-            $txtNuevaEmp.Visible = $true
-            $cmbEmpExistente.Visible = $false
-            $lblSuc.Text = 'Nombre de Sucursal (opcional si la empresa no tiene sucursales):'
-        } else {
-            $lblEmp.Text = 'Seleccione la Empresa existente:'
-            $txtNuevaEmp.Visible = $false
-            $cmbEmpExistente.Visible = $true
-            $lblSuc.Text = 'Nombre de la nueva Sucursal (obligatorio):'
-        }
+        $txtNuevaEmp.Visible = $rbEmpresa.Checked; $cmbEmpExistente.Visible = (-not $rbEmpresa.Checked)
+        $lblEmp.Text = if ($rbEmpresa.Checked) { "Carpeta nueva empresa (ej: $nextNum MI EMPRESA):" } else { 'Seleccione la Empresa existente:' }
+        $lblSuc.Text = if ($rbEmpresa.Checked) { 'Nombre de Sucursal (opcional en empresa nueva):' } else { 'Nombre de la nueva Sucursal (obligatorio):' }
     })
 
-    $btnCrear = New-Object System.Windows.Forms.Button
-    $btnCrear.Text = 'CREAR CARPETA Y CERTIFICADO'
-    $btnCrear.BackColor = [System.Drawing.Color]::FromArgb(25, 135, 60)
-    $btnCrear.ForeColor = [System.Drawing.Color]::White
-    $btnCrear.FlatStyle = 'Flat'
-    $btnCrear.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-    $btnCrear.Location = New-Object System.Drawing.Point(22, 532)
-    $btnCrear.Size = New-Object System.Drawing.Size(360, 52)
-    $dlg.Controls.Add($btnCrear)
+    $btnCrear = New-Object System.Windows.Forms.Button; $btnCrear.Text = 'CREAR CARPETA Y CERTIFICADO'
+    $btnCrear.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnCrear.ForeColor = [System.Drawing.Color]::White; $btnCrear.FlatStyle = 'Flat'
+    $btnCrear.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $btnCrear.Location = New-Object System.Drawing.Point(22, 505); $btnCrear.Size = New-Object System.Drawing.Size(340, 48); $dlg.Controls.Add($btnCrear)
 
-    $btnCerrar = New-Object System.Windows.Forms.Button
-    $btnCerrar.Text = 'Cancelar'
-    $btnCerrar.Font = New-Object System.Drawing.Font('Segoe UI', 12)
-    $btnCerrar.Location = New-Object System.Drawing.Point(405, 532)
-    $btnCerrar.Size = New-Object System.Drawing.Size(267, 52)
-    $btnCerrar.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
-    $dlg.Controls.Add($btnCerrar)
+    $btnCerrar = New-Object System.Windows.Forms.Button; $btnCerrar.Text = 'Cancelar'
+    $btnCerrar.Location = New-Object System.Drawing.Point(382, 505); $btnCerrar.Size = New-Object System.Drawing.Size(290, 48)
+    $btnCerrar.DialogResult = [System.Windows.Forms.DialogResult]::Cancel; $dlg.Controls.Add($btnCerrar)
 
     $script:createdResult = $null
     $btnCrear.Add_Click({
@@ -464,232 +435,337 @@ function Show-NewCompanyOrBranchDialog([string]$mesOrig, [int]$anioOrig) {
         $empName = if ($rbEmpresa.Checked) { $txtNuevaEmp.Text.Trim().ToUpperInvariant() } else { [string]$cmbEmpExistente.SelectedItem }
         $sucName = $txtSucursal.Text.Trim().ToUpperInvariant()
         if ($modo -eq 'Empresa' -and ($empName -match '^\d+$' -or $empName.Length -lt 3)) {
-            [System.Windows.Forms.MessageBox]::Show($dlg, 'Escriba el nombre de la nueva empresa (por ejemplo: 42 PANADERIA CENTRAL).', 'Falta nombre', 'OK', 'Warning') | Out-Null
-            return
+            [System.Windows.Forms.MessageBox]::Show($dlg, 'Escriba el nombre de la nueva empresa.', 'Falta nombre', 'OK', 'Warning') | Out-Null; return
         }
         if ($modo -eq 'Sucursal' -and -not $sucName) {
-            [System.Windows.Forms.MessageBox]::Show($dlg, 'Escriba el nombre de la nueva sucursal.', 'Falta sucursal', 'OK', 'Warning') | Out-Null
-            return
+            [System.Windows.Forms.MessageBox]::Show($dlg, 'Escriba el nombre de la nueva sucursal.', 'Falta sucursal', 'OK', 'Warning') | Out-Null; return
         }
         if ($txtFolio.Text.Trim() -notmatch '^[0-9\.]+$') {
-            [System.Windows.Forms.MessageBox]::Show($dlg, 'El folio debe ser un numero valido (por ejemplo 37.874).', 'Folio invalido', 'OK', 'Warning') | Out-Null
-            return
+            [System.Windows.Forms.MessageBox]::Show($dlg, 'Folio invalido.', 'Error', 'OK', 'Warning') | Out-Null; return
         }
         $inmText = if ($txtInmueble.Text.Trim()) { $txtInmueble.Text.Trim() } elseif ($sucName) { $sucName } else { ($empName -replace '^\d+[\-\s]*', '').Trim() }
-
-        $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        $btnCrear.Enabled = $false
+        $dlg.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; $btnCrear.Enabled = $false
         try {
             $script:createdResult = & (Join-Path $tools 'nueva-empresa-sucursal.ps1') `
-                -Modo $modo `
-                -CarpetaEmpresa $empName `
-                -NombreSucursal $sucName `
-                -Inmueble $inmText `
-                -Direccion $txtDireccion.Text.Trim() `
-                -Comuna $txtComuna.Text.Trim() `
-                -MesBase $mesOrig `
-                -AnioBase $anioOrig `
-                -FolioInicial $txtFolio.Text.Trim() `
-                -Raiz $script:raiz `
-                -AbrirEnWord:($chkAbrir.Checked)
-            $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
-            $dlg.Close()
+                -Modo $modo -CarpetaEmpresa $empName -NombreSucursal $sucName -Inmueble $inmText `
+                -Direccion $txtDireccion.Text.Trim() -Comuna $txtComuna.Text.Trim() -MesBase $mesOrig -AnioBase $anioOrig `
+                -FolioInicial $txtFolio.Text.Trim() -Raiz $script:raiz -AbrirEnWord:($chkAbrir.Checked)
+            $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK; $dlg.Close()
         } catch {
-            [System.Windows.Forms.MessageBox]::Show($dlg, "No se pudo crear: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+            [System.Windows.Forms.MessageBox]::Show($dlg, "Error: $($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
         } finally {
-            $dlg.Cursor = [System.Windows.Forms.Cursors]::Default
-            $btnCrear.Enabled = $true
+            $dlg.Cursor = [System.Windows.Forms.Cursors]::Default; $btnCrear.Enabled = $true
         }
     })
-
-    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) {
-        return $script:createdResult
-    }
+    if ($dlg.ShowDialog($form) -eq [System.Windows.Forms.DialogResult]::OK) { return $script:createdResult }
     return $null
 }
 
-# ==================== VENTANA PRINCIPAL ====================
+# ==================== VENTANA PRINCIPAL MODERNA ====================
 $form = New-Object System.Windows.Forms.Form
-$form.Text = 'Generador Mensual de Certificados - Parra & Mauro Ltda.'
-# Tamano compatible con pantallas 1366x768 y 1280x720 (notebooks antiguos)
-$form.Size = New-Object System.Drawing.Size(1080, 680)
-$form.MinimumSize = New-Object System.Drawing.Size(960, 560)
-$icoFile = Join-Path $tools 'icono-certificados.ico'
-if (Test-Path -LiteralPath $icoFile) {
-    try { $form.Icon = New-Object System.Drawing.Icon($icoFile) } catch {}
-}
+$form.Text = 'Generador de Certificados — Edicion Personal (Maxi)'
+$form.Size = New-Object System.Drawing.Size(1240, 740)
+$form.MinimumSize = New-Object System.Drawing.Size(1020, 620)
 $form.StartPosition = 'CenterScreen'
-$form.BackColor = [System.Drawing.Color]::FromArgb(245, 247, 250)
-$form.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$icoFile = Join-Path $tools 'icono-certificados.ico'
+if (Test-Path -LiteralPath $icoFile) { try { $form.Icon = New-Object System.Drawing.Icon($icoFile) } catch {} }
 
-# Panel Superior: Seleccion y Resumen Claro
-$pnlTop = New-Object System.Windows.Forms.Panel
-$pnlTop.Location = New-Object System.Drawing.Point(14, 12)
-$pnlTop.Size = New-Object System.Drawing.Size(1036, 140)
-$pnlTop.Anchor = 'Top, Left, Right'
-$pnlTop.BackColor = [System.Drawing.Color]::White
-$pnlTop.BorderStyle = 'FixedSingle'
-$form.Controls.Add($pnlTop)
+# -------- BARRA LATERAL (SIDEBAR) --------
+$sidebar = New-Object System.Windows.Forms.Panel
+$sidebar.Dock = 'Left'
+$sidebar.Width = 232
+$sidebar.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
+$form.Controls.Add($sidebar)
 
-$lblTitle = New-Object System.Windows.Forms.Label
-$lblTitle.Text = '1. Mes anterior (origen):'
-$lblTitle.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-$lblTitle.Location = New-Object System.Drawing.Point(14, 16)
-$lblTitle.Size = New-Object System.Drawing.Size(215, 28)
-$pnlTop.Controls.Add($lblTitle)
+$lblBrand = New-Object System.Windows.Forms.Label
+$lblBrand.Text = "PARRA & MAURO"
+$lblBrand.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
+$lblBrand.ForeColor = [System.Drawing.Color]::White
+$lblBrand.Location = New-Object System.Drawing.Point(18, 20); $lblBrand.Size = New-Object System.Drawing.Size(196, 28)
+$sidebar.Controls.Add($lblBrand)
+
+$lblSubBrand = New-Object System.Windows.Forms.Label
+$lblSubBrand.Text = "Edicion Personal · UI v2"
+$lblSubBrand.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$lblSubBrand.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+$lblSubBrand.Location = New-Object System.Drawing.Point(18, 48); $lblSubBrand.Size = New-Object System.Drawing.Size(196, 22)
+$sidebar.Controls.Add($lblSubBrand)
+
+$sepTop = New-Object System.Windows.Forms.Panel
+$sepTop.BackColor = [System.Drawing.Color]::FromArgb(30, 41, 59)
+$sepTop.Location = New-Object System.Drawing.Point(16, 82); $sepTop.Size = New-Object System.Drawing.Size(200, 1)
+$sidebar.Controls.Add($sepTop)
+
+function New-NavButton([string]$text, [int]$y) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = "   $text"
+    $b.TextAlign = 'MiddleLeft'
+    $b.FlatStyle = 'Flat'
+    $b.FlatAppearance.BorderSize = 0
+    $b.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+    $b.ForeColor = [System.Drawing.Color]::FromArgb(203, 213, 225)
+    $b.BackColor = [System.Drawing.Color]::Transparent
+    $b.Location = New-Object System.Drawing.Point(12, $y)
+    $b.Size = New-Object System.Drawing.Size(208, 46)
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    return $b
+}
+
+$btnNavCerts = New-NavButton 'Certificados' 98
+$btnNavCloud = New-NavButton 'Drive y Correo' 152
+$btnNavEmps  = New-NavButton 'Empresas y Carpetas' 206
+$sidebar.Controls.Add($btnNavCerts)
+$sidebar.Controls.Add($btnNavCloud)
+$sidebar.Controls.Add($btnNavEmps)
+
+# Boton destacado en Sidebar para acceso inmediato al Respaldo
+$btnQuickBackup = New-Object System.Windows.Forms.Button
+$btnQuickBackup.Text = "Respaldo ZIP -> Drive`r`ny Enviar por Correo"
+$btnQuickBackup.FlatStyle = 'Flat'; $btnQuickBackup.FlatAppearance.BorderSize = 0
+$btnQuickBackup.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229)
+$btnQuickBackup.ForeColor = [System.Drawing.Color]::White
+$btnQuickBackup.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnQuickBackup.Location = New-Object System.Drawing.Point(14, 280)
+$btnQuickBackup.Size = New-Object System.Drawing.Size(204, 58)
+$btnQuickBackup.Cursor = [System.Windows.Forms.Cursors]::Hand
+$sidebar.Controls.Add($btnQuickBackup)
+
+# Controles inferiores del Sidebar
+$pnlSideBottom = New-Object System.Windows.Forms.Panel
+$pnlSideBottom.Dock = 'Bottom'; $pnlSideBottom.Height = 165
+$pnlSideBottom.BackColor = [System.Drawing.Color]::FromArgb(15, 23, 42)
+$sidebar.Controls.Add($pnlSideBottom)
+
+$btnSideCarpeta = New-NavButton 'Abrir Carpeta Local' 10
+$btnSideCarpeta.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$btnSideCarpeta.Height = 38
+$pnlSideBottom.Controls.Add($btnSideCarpeta)
+
+$btnSideCambiar = New-NavButton 'Cambiar Carpeta...' 52
+$btnSideCambiar.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$btnSideCambiar.Height = 38
+$pnlSideBottom.Controls.Add($btnSideCambiar)
+
+$btnTheme = New-NavButton 'Tema Oscuro' 94
+$btnTheme.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnTheme.Height = 38
+$pnlSideBottom.Controls.Add($btnTheme)
+
+$lblSideFolder = New-Object System.Windows.Forms.Label
+$lblSideFolder.Text = 'Sin carpeta'
+$lblSideFolder.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+$lblSideFolder.ForeColor = [System.Drawing.Color]::FromArgb(100, 116, 139)
+$lblSideFolder.Location = New-Object System.Drawing.Point(16, 138); $lblSideFolder.Size = New-Object System.Drawing.Size(200, 20)
+$pnlSideBottom.Controls.Add($lblSideFolder)
+
+# -------- CONTENEDOR PRINCIPAL DERECHO --------
+$mainContainer = New-Object System.Windows.Forms.Panel
+$mainContainer.Dock = 'Fill'
+$mainContainer.Padding = New-Object System.Windows.Forms.Padding(18, 14, 18, 14)
+$form.Controls.Add($mainContainer)
+$mainContainer.BringToFront()
+
+# ==================== VISTA 1: CERTIFICADOS (DASHBOARD) ====================
+$viewCerts = New-Object System.Windows.Forms.Panel
+$viewCerts.Dock = 'Fill'
+$mainContainer.Controls.Add($viewCerts)
+
+# Tarjetas KPI (4 tarjetas en una tabla responsiva)
+$kpiLayout = New-Object System.Windows.Forms.TableLayoutPanel
+$kpiLayout.Dock = 'Top'; $kpiLayout.Height = 96; $kpiLayout.ColumnCount = 4; $kpiLayout.RowCount = 1
+for ($c = 0; $c -lt 4; $c++) { [void]$kpiLayout.ColumnStyles.Add((New-Object System.Windows.Forms.ColumnStyle([System.Windows.Forms.SizeType]::Percent, 25))) }
+$viewCerts.Controls.Add($kpiLayout)
+
+function New-KpiCard([string]$title, [string]$val, [string]$sub, $accentColor) {
+    $card = New-Object System.Windows.Forms.Panel
+    $card.Dock = 'Fill'; $card.Margin = New-Object System.Windows.Forms.Padding(0, 0, 10, 8)
+    $card.BorderStyle = 'FixedSingle'
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Dock = 'Top'; $bar.Height = 4; $bar.BackColor = $accentColor
+    $card.Controls.Add($bar)
+
+    $lTitle = New-Object System.Windows.Forms.Label
+    $lTitle.Text = $title; $lTitle.Font = New-Object System.Drawing.Font('Segoe UI', 8.5, [System.Drawing.FontStyle]::Bold)
+    $lTitle.Location = New-Object System.Drawing.Point(12, 10); $lTitle.Size = New-Object System.Drawing.Size(210, 18)
+    $card.Controls.Add($lTitle)
+
+    $lVal = New-Object System.Windows.Forms.Label
+    $lVal.Text = $val; $lVal.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
+    $lVal.Location = New-Object System.Drawing.Point(12, 29); $lVal.Size = New-Object System.Drawing.Size(220, 28)
+    $card.Controls.Add($lVal)
+
+    $lSub = New-Object System.Windows.Forms.Label
+    $lSub.Text = $sub; $lSub.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $lSub.Location = New-Object System.Drawing.Point(12, 59); $lSub.Size = New-Object System.Drawing.Size(220, 20)
+    $card.Controls.Add($lSub)
+
+    return @{ Card = $card; Title = $lTitle; Val = $lVal; Sub = $lSub }
+}
+
+$kpi1 = New-KpiCard 'MES BASE (ORIGEN)' '---' '0 certificados' ([System.Drawing.Color]::FromArgb(37, 99, 235))
+$kpi2 = New-KpiCard 'MES A GENERAR' '---' 'Folios: ---' ([System.Drawing.Color]::FromArgb(22, 163, 74))
+$kpi3 = New-KpiCard 'ESTADO ACTUAL' '0 / 0' 'Listo para revisar' ([System.Drawing.Color]::FromArgb(217, 119, 6))
+$kpi4 = New-KpiCard 'ULTIMO TIEMPO / NUBE' 'Sin ejecutar' 'Drive: ---' ([System.Drawing.Color]::FromArgb(124, 58, 237))
+$kpi4.Card.Margin = New-Object System.Windows.Forms.Padding(0, 0, 0, 8)
+
+$kpiLayout.Controls.Add($kpi1.Card, 0, 0)
+$kpiLayout.Controls.Add($kpi2.Card, 1, 0)
+$kpiLayout.Controls.Add($kpi3.Card, 2, 0)
+$kpiLayout.Controls.Add($kpi4.Card, 3, 0)
+
+# Barra de Control + Acciones
+$pnlControls = New-Object System.Windows.Forms.Panel
+$pnlControls.Dock = 'Top'; $pnlControls.Height = 114; $pnlControls.BorderStyle = 'FixedSingle'
+$pnlControls.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 8)
+$viewCerts.Controls.Add($pnlControls)
+$pnlControls.BringToFront()
+
+$lblMesOrig = New-Object System.Windows.Forms.Label
+$lblMesOrig.Text = 'Mes origen:'; $lblMesOrig.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblMesOrig.Location = New-Object System.Drawing.Point(14, 15); $lblMesOrig.Size = New-Object System.Drawing.Size(86, 24)
+$pnlControls.Controls.Add($lblMesOrig)
 
 $cmbMes = New-Object System.Windows.Forms.ComboBox
-$cmbMes.DropDownStyle = 'DropDownList'
-$cmbMes.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
-$cmbMes.Location = New-Object System.Drawing.Point(232, 12)
-$cmbMes.Size = New-Object System.Drawing.Size(175, 34)
+$cmbMes.DropDownStyle = 'DropDownList'; $cmbMes.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+$cmbMes.Location = New-Object System.Drawing.Point(102, 11); $cmbMes.Size = New-Object System.Drawing.Size(150, 30)
 $meses | ForEach-Object { [void]$cmbMes.Items.Add($_) }
-$pnlTop.Controls.Add($cmbMes)
+$pnlControls.Controls.Add($cmbMes)
 
 $numAnio = New-Object System.Windows.Forms.NumericUpDown
-$numAnio.Minimum = 2024
-$numAnio.Maximum = 2040
-$numAnio.Value = 2026
-$numAnio.Font = New-Object System.Drawing.Font('Segoe UI', 13, [System.Drawing.FontStyle]::Bold)
-$numAnio.Location = New-Object System.Drawing.Point(416, 12)
-$numAnio.Size = New-Object System.Drawing.Size(92, 34)
-$pnlTop.Controls.Add($numAnio)
+$numAnio.Minimum = 2024; $numAnio.Maximum = 2040; $numAnio.Value = 2026
+$numAnio.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+$numAnio.Location = New-Object System.Drawing.Point(260, 11); $numAnio.Size = New-Object System.Drawing.Size(78, 30)
+$pnlControls.Controls.Add($numAnio)
 
 $lblFolioIni = New-Object System.Windows.Forms.Label
-$lblFolioIni.Text = 'Primer folio nuevo:'
-$lblFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblFolioIni.Location = New-Object System.Drawing.Point(518, 17)
-$lblFolioIni.Size = New-Object System.Drawing.Size(132, 24)
-$pnlTop.Controls.Add($lblFolioIni)
+$lblFolioIni.Text = 'Primer folio nuevo:'; $lblFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblFolioIni.Location = New-Object System.Drawing.Point(350, 15); $lblFolioIni.Size = New-Object System.Drawing.Size(130, 24)
+$pnlControls.Controls.Add($lblFolioIni)
 
 $txtFolioIni = New-Object System.Windows.Forms.TextBox
-$txtFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
-$txtFolioIni.Location = New-Object System.Drawing.Point(650, 13)
-$txtFolioIni.Size = New-Object System.Drawing.Size(92, 32)
-$pnlTop.Controls.Add($txtFolioIni)
+$txtFolioIni.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+$txtFolioIni.Location = New-Object System.Drawing.Point(482, 11); $txtFolioIni.Size = New-Object System.Drawing.Size(92, 30)
+$pnlControls.Controls.Add($txtFolioIni)
 
 $btnAuto = New-Object System.Windows.Forms.Button
-$btnAuto.Text = 'Detectar mes'
-$btnAuto.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-$btnAuto.Location = New-Object System.Drawing.Point(752, 11)
-$btnAuto.Size = New-Object System.Drawing.Size(115, 34)
-$btnAuto.Anchor = 'Top, Right'
-$pnlTop.Controls.Add($btnAuto)
+$btnAuto.Text = 'Autodetectar'; $btnAuto.FlatStyle = 'Flat'
+$btnAuto.Location = New-Object System.Drawing.Point(586, 10); $btnAuto.Size = New-Object System.Drawing.Size(112, 32)
+$pnlControls.Controls.Add($btnAuto)
 
-$btnCambiarCarpeta = New-Object System.Windows.Forms.Button
-$btnCambiarCarpeta.Text = 'Cambiar carpeta...'
-$btnCambiarCarpeta.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnCambiarCarpeta.Location = New-Object System.Drawing.Point(875, 11)
-$btnCambiarCarpeta.Size = New-Object System.Drawing.Size(148, 34)
-$btnCambiarCarpeta.Anchor = 'Top, Right'
-$pnlTop.Controls.Add($btnCambiarCarpeta)
+$lblVigencia = New-Object System.Windows.Forms.Label
+$lblVigencia.Text = 'Validez: ---'
+$lblVigencia.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$lblVigencia.ForeColor = [System.Drawing.Color]::FromArgb(37, 99, 235)
+$lblVigencia.Location = New-Object System.Drawing.Point(710, 15); $lblVigencia.Size = New-Object System.Drawing.Size(260, 24)
+$lblVigencia.Anchor = 'Top, Left, Right'
+$pnlControls.Controls.Add($lblVigencia)
 
-$lblTargetInfo = New-Object System.Windows.Forms.Label
-$lblTargetInfo.Font = New-Object System.Drawing.Font('Segoe UI', 14, [System.Drawing.FontStyle]::Bold)
-$lblTargetInfo.ForeColor = [System.Drawing.Color]::FromArgb(15, 82, 186)
-$lblTargetInfo.Location = New-Object System.Drawing.Point(14, 56)
-$lblTargetInfo.Size = New-Object System.Drawing.Size(1008, 34)
-$lblTargetInfo.Anchor = 'Top, Left, Right'
-$pnlTop.Controls.Add($lblTargetInfo)
-
-$lblSummaryInfo = New-Object System.Windows.Forms.Label
-$lblSummaryInfo.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Regular)
-$lblSummaryInfo.ForeColor = [System.Drawing.Color]::FromArgb(40, 40, 40)
-$lblSummaryInfo.Location = New-Object System.Drawing.Point(14, 94)
-$lblSummaryInfo.Size = New-Object System.Drawing.Size(1008, 38)
-$lblSummaryInfo.Anchor = 'Top, Left, Right'
-$pnlTop.Controls.Add($lblSummaryInfo)
-
-# Panel de Botones Grandes
+# Botones de accion
 $btnSimular = New-Object System.Windows.Forms.Button
-$btnSimular.Text = 'PASO 1: Revisar y Simular'
-$btnSimular.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$btnSimular.BackColor = [System.Drawing.Color]::FromArgb(30, 100, 200)
-$btnSimular.ForeColor = [System.Drawing.Color]::White
-$btnSimular.FlatStyle = 'Flat'
-$btnSimular.Location = New-Object System.Drawing.Point(14, 162)
-$btnSimular.Size = New-Object System.Drawing.Size(222, 52)
-$form.Controls.Add($btnSimular)
+$btnSimular.Text = '1. Revisar / Simular'; $btnSimular.FlatStyle = 'Flat'; $btnSimular.FlatAppearance.BorderSize = 0
+$btnSimular.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnSimular.ForeColor = [System.Drawing.Color]::White
+$btnSimular.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$btnSimular.Location = New-Object System.Drawing.Point(14, 54); $btnSimular.Size = New-Object System.Drawing.Size(185, 44)
+$btnSimular.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlControls.Controls.Add($btnSimular)
 
 $btnGenerar = New-Object System.Windows.Forms.Button
-$btnGenerar.Text = 'PASO 2: Crear Certificados'
-$btnGenerar.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$btnGenerar.BackColor = [System.Drawing.Color]::FromArgb(25, 135, 60)
-$btnGenerar.ForeColor = [System.Drawing.Color]::White
-$btnGenerar.FlatStyle = 'Flat'
-$btnGenerar.Location = New-Object System.Drawing.Point(246, 162)
-$btnGenerar.Size = New-Object System.Drawing.Size(232, 52)
-$form.Controls.Add($btnGenerar)
+$btnGenerar.Text = '2. Crear Certificados'; $btnGenerar.FlatStyle = 'Flat'; $btnGenerar.FlatAppearance.BorderSize = 0
+$btnGenerar.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnGenerar.ForeColor = [System.Drawing.Color]::White
+$btnGenerar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$btnGenerar.Location = New-Object System.Drawing.Point(210, 54); $btnGenerar.Size = New-Object System.Drawing.Size(200, 44)
+$btnGenerar.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlControls.Controls.Add($btnGenerar)
 
-$btnNuevaEmp = New-Object System.Windows.Forms.Button
-$btnNuevaEmp.Text = '+ Nueva Empresa / Sucursal'
-$btnNuevaEmp.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnNuevaEmp.BackColor = [System.Drawing.Color]::FromArgb(105, 65, 198)
-$btnNuevaEmp.ForeColor = [System.Drawing.Color]::White
-$btnNuevaEmp.FlatStyle = 'Flat'
-$btnNuevaEmp.Location = New-Object System.Drawing.Point(488, 162)
-$btnNuevaEmp.Size = New-Object System.Drawing.Size(218, 52)
-$form.Controls.Add($btnNuevaEmp)
+$btnTopBackup = New-Object System.Windows.Forms.Button
+$btnTopBackup.Text = '3. Copia ZIP -> Drive + Correo'; $btnTopBackup.FlatStyle = 'Flat'; $btnTopBackup.FlatAppearance.BorderSize = 0
+$btnTopBackup.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnTopBackup.ForeColor = [System.Drawing.Color]::White
+$btnTopBackup.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$btnTopBackup.Location = New-Object System.Drawing.Point(420, 54); $btnTopBackup.Size = New-Object System.Drawing.Size(245, 44)
+$btnTopBackup.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlControls.Controls.Add($btnTopBackup)
 
-$btnCarpeta = New-Object System.Windows.Forms.Button
-$btnCarpeta.Text = 'Abrir Carpeta'
-$btnCarpeta.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnCarpeta.BackColor = [System.Drawing.Color]::FromArgb(230, 235, 242)
-$btnCarpeta.Location = New-Object System.Drawing.Point(716, 162)
-$btnCarpeta.Size = New-Object System.Drawing.Size(150, 52)
-$form.Controls.Add($btnCarpeta)
+$btnNuevaEmpQuick = New-Object System.Windows.Forms.Button
+$btnNuevaEmpQuick.Text = '+ Empresa / Sucursal'; $btnNuevaEmpQuick.FlatStyle = 'Flat'
+$btnNuevaEmpQuick.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$btnNuevaEmpQuick.Location = New-Object System.Drawing.Point(675, 54); $btnNuevaEmpQuick.Size = New-Object System.Drawing.Size(160, 44)
+$pnlControls.Controls.Add($btnNuevaEmpQuick)
 
 $btnDeshacer = New-Object System.Windows.Forms.Button
-$btnDeshacer.Text = 'Deshacer Mes Creado'
+$btnDeshacer.Text = 'Deshacer Mes'; $btnDeshacer.FlatStyle = 'Flat'; $btnDeshacer.FlatAppearance.BorderSize = 1
+$btnDeshacer.BackColor = [System.Drawing.Color]::FromArgb(254, 226, 226); $btnDeshacer.ForeColor = [System.Drawing.Color]::FromArgb(185, 28, 28)
 $btnDeshacer.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$btnDeshacer.BackColor = [System.Drawing.Color]::FromArgb(250, 225, 225)
-$btnDeshacer.ForeColor = [System.Drawing.Color]::FromArgb(160, 20, 20)
-$btnDeshacer.FlatStyle = 'Flat'
-$btnDeshacer.Location = New-Object System.Drawing.Point(876, 162)
-$btnDeshacer.Size = New-Object System.Drawing.Size(174, 52)
-$form.Controls.Add($btnDeshacer)
+$btnDeshacer.Location = New-Object System.Drawing.Point(845, 54); $btnDeshacer.Size = New-Object System.Drawing.Size(120, 44)
+$btnDeshacer.Anchor = 'Top, Right'
+$pnlControls.Controls.Add($btnDeshacer)
 
-# Barra de progreso y estado
+# Barra de Estado + Progreso + Buscador
+$pnlStatusBar = New-Object System.Windows.Forms.Panel
+$pnlStatusBar.Dock = 'Top'; $pnlStatusBar.Height = 90
+$viewCerts.Controls.Add($pnlStatusBar)
+$pnlStatusBar.BringToFront()
+
 $lblStatus = New-Object System.Windows.Forms.Label
-$lblStatus.Text = 'Listo. Pulse "PASO 1: Revisar y Simular" para verificar los documentos antes de crear.'
-$lblStatus.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
-$lblStatus.Location = New-Object System.Drawing.Point(14, 224)
-$lblStatus.Size = New-Object System.Drawing.Size(1036, 26)
+$lblStatus.Text = 'Listo.'
+$lblStatus.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$lblStatus.Location = New-Object System.Drawing.Point(0, 8); $lblStatus.Size = New-Object System.Drawing.Size(960, 24)
 $lblStatus.Anchor = 'Top, Left, Right'
-$form.Controls.Add($lblStatus)
+$pnlStatusBar.Controls.Add($lblStatus)
 
 $prog = New-Object System.Windows.Forms.ProgressBar
-$prog.Location = New-Object System.Drawing.Point(14, 254)
-$prog.Size = New-Object System.Drawing.Size(1036, 20)
-$prog.Anchor = 'Top, Left, Right'
-$prog.Style = 'Continuous'
-$form.Controls.Add($prog)
+$prog.Location = New-Object System.Drawing.Point(0, 34); $prog.Size = New-Object System.Drawing.Size(960, 14)
+$prog.Anchor = 'Top, Left, Right'; $prog.Style = 'Continuous'
+$pnlStatusBar.Controls.Add($prog)
 
-# Tabla de vista previa y resultados
+$lblBuscar = New-Object System.Windows.Forms.Label
+$lblBuscar.Text = 'Buscar:'; $lblBuscar.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblBuscar.Location = New-Object System.Drawing.Point(0, 58); $lblBuscar.Size = New-Object System.Drawing.Size(58, 24)
+$pnlStatusBar.Controls.Add($lblBuscar)
+
+$txtBuscar = New-Object System.Windows.Forms.TextBox
+$txtBuscar.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
+$txtBuscar.Location = New-Object System.Drawing.Point(62, 54); $txtBuscar.Size = New-Object System.Drawing.Size(340, 28)
+$pnlStatusBar.Controls.Add($txtBuscar)
+
+$lblFiltro = New-Object System.Windows.Forms.Label
+$lblFiltro.Text = 'Filtrar:'; $lblFiltro.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblFiltro.Location = New-Object System.Drawing.Point(416, 58); $lblFiltro.Size = New-Object System.Drawing.Size(52, 24)
+$pnlStatusBar.Controls.Add($lblFiltro)
+
+$cmbFiltro = New-Object System.Windows.Forms.ComboBox
+$cmbFiltro.DropDownStyle = 'DropDownList'; $cmbFiltro.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$cmbFiltro.Location = New-Object System.Drawing.Point(472, 55); $cmbFiltro.Size = New-Object System.Drawing.Size(180, 28)
+@('Todos','Listos para crear','Ya existen','Con error') | ForEach-Object { [void]$cmbFiltro.Items.Add($_) }
+$cmbFiltro.SelectedIndex = 0
+$pnlStatusBar.Controls.Add($cmbFiltro)
+
+$lblMatchCount = New-Object System.Windows.Forms.Label
+$lblMatchCount.Text = 'Mostrando 0 de 0'
+$lblMatchCount.TextAlign = 'MiddleRight'
+$lblMatchCount.Font = New-Object System.Drawing.Font('Segoe UI', 9.5)
+$lblMatchCount.Location = New-Object System.Drawing.Point(700, 56); $lblMatchCount.Size = New-Object System.Drawing.Size(260, 24)
+$lblMatchCount.Anchor = 'Top, Right'
+$pnlStatusBar.Controls.Add($lblMatchCount)
+
+# Tabla Moderna
 $grid = New-Object System.Windows.Forms.DataGridView
-$grid.Location = New-Object System.Drawing.Point(14, 282)
-$grid.Size = New-Object System.Drawing.Size(1036, 344)
-$grid.Anchor = 'Top, Bottom, Left, Right'
-$grid.ReadOnly = $true
-$grid.AllowUserToAddRows = $false
-$grid.AllowUserToDeleteRows = $false
-$grid.RowHeadersVisible = $false
-$grid.SelectionMode = 'FullRowSelect'
-$grid.AutoSizeColumnsMode = 'Fill'
-$grid.BackgroundColor = [System.Drawing.Color]::White
-$grid.Font = New-Object System.Drawing.Font('Segoe UI', 10.5)
-$grid.ColumnHeadersHeight = 34
-$grid.RowTemplate.Height = 28
+$grid.Dock = 'Fill'
+$grid.ReadOnly = $true; $grid.AllowUserToAddRows = $false; $grid.AllowUserToDeleteRows = $false
+$grid.RowHeadersVisible = $false; $grid.SelectionMode = 'FullRowSelect'; $grid.AutoSizeColumnsMode = 'Fill'
+$grid.BorderStyle = 'FixedSingle'; $grid.CellBorderStyle = 'SingleHorizontal'
+$grid.EnableHeadersVisualStyles = $false
+$grid.ColumnHeadersBorderStyle = 'None'; $grid.ColumnHeadersHeight = 36
+$grid.ColumnHeadersDefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$grid.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$grid.RowTemplate.Height = 32
 
 $colAbrir = New-Object System.Windows.Forms.DataGridViewButtonColumn
-$colAbrir.Name = 'Abrir'
-$colAbrir.HeaderText = 'Word'
-$colAbrir.Text = 'Abrir'
-$colAbrir.UseColumnTextForButtonValue = $true
-$colAbrir.FlatStyle = 'Flat'
-$colAbrir.DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(34, 150, 70)
+$colAbrir.Name = 'Abrir'; $colAbrir.HeaderText = 'Word'; $colAbrir.Text = 'Abrir'
+$colAbrir.UseColumnTextForButtonValue = $true; $colAbrir.FlatStyle = 'Flat'
+$colAbrir.DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
 $colAbrir.DefaultCellStyle.ForeColor = [System.Drawing.Color]::White
-$colAbrir.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(25, 120, 55)
+$colAbrir.DefaultCellStyle.SelectionBackColor = [System.Drawing.Color]::FromArgb(21, 128, 61)
 $colAbrir.DefaultCellStyle.SelectionForeColor = [System.Drawing.Color]::White
 $colAbrir.DefaultCellStyle.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
 [void]$grid.Columns.Add($colAbrir)
@@ -708,12 +784,269 @@ $grid.Columns['FolioAnt'].FillWeight = 11
 $grid.Columns['FolioNuevo'].FillWeight = 11
 $grid.Columns['Estado'].FillWeight = 19
 foreach ($col in $grid.Columns) { $col.SortMode = 'NotSortable' }
-$form.Controls.Add($grid)
+$viewCerts.Controls.Add($grid)
+$grid.BringToFront()
+
+# ==================== VISTA 2: DRIVE Y CORREO (EXCLUSIVO MAXI) ====================
+$viewCloud = New-Object System.Windows.Forms.Panel
+$viewCloud.Dock = 'Fill'; $viewCloud.Visible = $false; $viewCloud.AutoScroll = $true
+$mainContainer.Controls.Add($viewCloud)
+
+$lblCloudTitle = New-Object System.Windows.Forms.Label
+$lblCloudTitle.Text = 'Respaldo ZIP -> Google Drive (CERTIFICADOS PAPA) -> Correo'
+$lblCloudTitle.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
+$lblCloudTitle.Location = New-Object System.Drawing.Point(0, 4); $lblCloudTitle.Size = New-Object System.Drawing.Size(920, 34)
+$viewCloud.Controls.Add($lblCloudTitle)
+
+$lblCloudDesc = New-Object System.Windows.Forms.Label
+$lblCloudDesc.Text = 'Crea una copia limpia de tu carpeta de certificados, la comprime en .zip, la sube a tu carpeta CERTIFICADOS PAPA en Drive y envia el enlace directo de descarga por correo.'
+$lblCloudDesc.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+$lblCloudDesc.Location = New-Object System.Drawing.Point(0, 40); $lblCloudDesc.Size = New-Object System.Drawing.Size(940, 26)
+$viewCloud.Controls.Add($lblCloudDesc)
+
+# Paneles de estado de conexion (Drive y Gmail)
+$pnlConnDrive = New-Object System.Windows.Forms.Panel
+$pnlConnDrive.BorderStyle = 'FixedSingle'
+$pnlConnDrive.Location = New-Object System.Drawing.Point(0, 76); $pnlConnDrive.Size = New-Object System.Drawing.Size(465, 132)
+$viewCloud.Controls.Add($pnlConnDrive)
+
+$lblDrvT = New-Object System.Windows.Forms.Label; $lblDrvT.Text = '1. GOOGLE DRIVE (rclone)'; $lblDrvT.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$lblDrvT.Location = New-Object System.Drawing.Point(14, 12); $lblDrvT.Size = New-Object System.Drawing.Size(430, 22); $pnlConnDrive.Controls.Add($lblDrvT)
+
+$lblDrvSt = New-Object System.Windows.Forms.Label; $lblDrvSt.Text = 'Estado: Verificando...'
+$lblDrvSt.Location = New-Object System.Drawing.Point(14, 38); $lblDrvSt.Size = New-Object System.Drawing.Size(435, 38); $pnlConnDrive.Controls.Add($lblDrvSt)
+
+$btnConnectDrive = New-Object System.Windows.Forms.Button; $btnConnectDrive.Text = 'Conectar Google Drive (1 clic)'
+$btnConnectDrive.BackColor = [System.Drawing.Color]::FromArgb(37, 99, 235); $btnConnectDrive.ForeColor = [System.Drawing.Color]::White
+$btnConnectDrive.FlatStyle = 'Flat'; $btnConnectDrive.FlatAppearance.BorderSize = 0
+$btnConnectDrive.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnConnectDrive.Location = New-Object System.Drawing.Point(14, 82); $btnConnectDrive.Size = New-Object System.Drawing.Size(235, 36)
+$pnlConnDrive.Controls.Add($btnConnectDrive)
+
+$btnOpenDriveWeb = New-Object System.Windows.Forms.Button; $btnOpenDriveWeb.Text = 'Abrir Carpeta en Drive'
+$btnOpenDriveWeb.FlatStyle = 'Flat'; $btnOpenDriveWeb.Location = New-Object System.Drawing.Point(260, 82); $btnOpenDriveWeb.Size = New-Object System.Drawing.Size(188, 36)
+$pnlConnDrive.Controls.Add($btnOpenDriveWeb)
+
+$pnlConnMail = New-Object System.Windows.Forms.Panel
+$pnlConnMail.BorderStyle = 'FixedSingle'
+$pnlConnMail.Location = New-Object System.Drawing.Point(480, 76); $pnlConnMail.Size = New-Object System.Drawing.Size(465, 132)
+$viewCloud.Controls.Add($pnlConnMail)
+
+$lblMailT = New-Object System.Windows.Forms.Label; $lblMailT.Text = '2. CORREO GMAIL (SMTP Cifrado)'; $lblMailT.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$lblMailT.Location = New-Object System.Drawing.Point(14, 12); $lblMailT.Size = New-Object System.Drawing.Size(430, 22); $pnlConnMail.Controls.Add($lblMailT)
+
+$lblMailSt = New-Object System.Windows.Forms.Label; $lblMailSt.Text = 'Estado: Verificando...'
+$lblMailSt.Location = New-Object System.Drawing.Point(14, 38); $lblMailSt.Size = New-Object System.Drawing.Size(435, 38); $pnlConnMail.Controls.Add($lblMailSt)
+
+$btnConfigMail = New-Object System.Windows.Forms.Button; $btnConfigMail.Text = 'Configurar Gmail'
+$btnConfigMail.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnConfigMail.ForeColor = [System.Drawing.Color]::White
+$btnConfigMail.FlatStyle = 'Flat'; $btnConfigMail.FlatAppearance.BorderSize = 0
+$btnConfigMail.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+$btnConfigMail.Location = New-Object System.Drawing.Point(14, 82); $btnConfigMail.Size = New-Object System.Drawing.Size(195, 36)
+$pnlConnMail.Controls.Add($btnConfigMail)
+
+$btnTestMail = New-Object System.Windows.Forms.Button; $btnTestMail.Text = 'Enviar Prueba (parra2002)'
+$btnTestMail.FlatStyle = 'Flat'; $btnTestMail.Location = New-Object System.Drawing.Point(220, 82); $btnTestMail.Size = New-Object System.Drawing.Size(228, 36)
+$pnlConnMail.Controls.Add($btnTestMail)
+
+# Panel de ejecucion del Respaldo
+$pnlRunBackup = New-Object System.Windows.Forms.Panel
+$pnlRunBackup.BorderStyle = 'FixedSingle'
+$pnlRunBackup.Location = New-Object System.Drawing.Point(0, 222); $pnlRunBackup.Size = New-Object System.Drawing.Size(945, 250)
+$viewCloud.Controls.Add($pnlRunBackup)
+
+$lblZipName = New-Object System.Windows.Forms.Label; $lblZipName.Text = 'Nombre del archivo .ZIP a crear y subir:'
+$lblZipName.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblZipName.Location = New-Object System.Drawing.Point(16, 16); $lblZipName.Size = New-Object System.Drawing.Size(340, 24); $pnlRunBackup.Controls.Add($lblZipName)
+
+$txtZipName = New-Object System.Windows.Forms.TextBox; $txtZipName.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$txtZipName.Location = New-Object System.Drawing.Point(16, 42); $txtZipName.Size = New-Object System.Drawing.Size(520, 32); $pnlRunBackup.Controls.Add($txtZipName)
+
+$lblDestSel = New-Object System.Windows.Forms.Label; $lblDestSel.Text = 'Destinatario del correo:'
+$lblDestSel.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblDestSel.Location = New-Object System.Drawing.Point(16, 86); $lblDestSel.Size = New-Object System.Drawing.Size(300, 24); $pnlRunBackup.Controls.Add($lblDestSel)
+
+$rbToTest = New-Object System.Windows.Forms.RadioButton
+$rbToTest.Text = 'Modo Prueba -> parra2002@gmail.com (mi correo)'
+$rbToTest.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$rbToTest.Location = New-Object System.Drawing.Point(18, 114); $rbToTest.Size = New-Object System.Drawing.Size(410, 28); $rbToTest.Checked = $true
+$pnlRunBackup.Controls.Add($rbToTest)
+
+$rbToPapa = New-Object System.Windows.Forms.RadioButton
+$rbToPapa.Text = 'Enviar a Papa -> fumiclean@gmail.com'
+$rbToPapa.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$rbToPapa.Location = New-Object System.Drawing.Point(445, 114); $rbToPapa.Size = New-Object System.Drawing.Size(420, 28)
+$pnlRunBackup.Controls.Add($rbToPapa)
+
+$chkKeepLocalZip = New-Object System.Windows.Forms.CheckBox
+$chkKeepLocalZip.Text = 'Conservar una copia del .zip en _herramientas\respaldos'
+$chkKeepLocalZip.Checked = $true; $chkKeepLocalZip.Location = New-Object System.Drawing.Point(18, 150); $chkKeepLocalZip.Size = New-Object System.Drawing.Size(430, 26)
+$pnlRunBackup.Controls.Add($chkKeepLocalZip)
+
+$chkSoloZip = New-Object System.Windows.Forms.CheckBox
+$chkSoloZip.Text = 'Solo crear copia y .ZIP local (sin subir a Drive ni enviar correo)'
+$chkSoloZip.Location = New-Object System.Drawing.Point(445, 150); $chkSoloZip.Size = New-Object System.Drawing.Size(470, 26)
+$pnlRunBackup.Controls.Add($chkSoloZip)
+
+$btnRunCloud = New-Object System.Windows.Forms.Button
+$btnRunCloud.Text = 'EJECUTAR: COPIAR -> COMPRIMIR .ZIP -> SUBIR A DRIVE -> ENVIAR CORREO'
+$btnRunCloud.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74); $btnRunCloud.ForeColor = [System.Drawing.Color]::White
+$btnRunCloud.FlatStyle = 'Flat'; $btnRunCloud.FlatAppearance.BorderSize = 0
+$btnRunCloud.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+$btnRunCloud.Location = New-Object System.Drawing.Point(16, 186); $btnRunCloud.Size = New-Object System.Drawing.Size(660, 48)
+$btnRunCloud.Cursor = [System.Windows.Forms.Cursors]::Hand
+$pnlRunBackup.Controls.Add($btnRunCloud)
+
+$btnOpenBackups = New-Object System.Windows.Forms.Button
+$btnOpenBackups.Text = 'Abrir carpeta .ZIPs'; $btnOpenBackups.FlatStyle = 'Flat'
+$btnOpenBackups.Location = New-Object System.Drawing.Point(690, 186); $btnOpenBackups.Size = New-Object System.Drawing.Size(235, 48)
+$pnlRunBackup.Controls.Add($btnOpenBackups)
+
+$progCloud = New-Object System.Windows.Forms.ProgressBar
+$progCloud.Location = New-Object System.Drawing.Point(0, 484); $progCloud.Size = New-Object System.Drawing.Size(945, 18)
+$viewCloud.Controls.Add($progCloud)
+
+$txtCloudLog = New-Object System.Windows.Forms.TextBox
+$txtCloudLog.Multiline = $true; $txtCloudLog.ReadOnly = $true; $txtCloudLog.ScrollBars = 'Vertical'
+$txtCloudLog.Font = New-Object System.Drawing.Font('Consolas', 10)
+$txtCloudLog.Location = New-Object System.Drawing.Point(0, 510); $txtCloudLog.Size = New-Object System.Drawing.Size(945, 155)
+$viewCloud.Controls.Add($txtCloudLog)
+
+# ==================== VISTA 3: EMPRESAS Y CARPETAS ====================
+$viewEmps = New-Object System.Windows.Forms.Panel
+$viewEmps.Dock = 'Fill'; $viewEmps.Visible = $false
+$mainContainer.Controls.Add($viewEmps)
+
+$lblEmpsTitle = New-Object System.Windows.Forms.Label
+$lblEmpsTitle.Text = 'Gestion de Empresas, Sucursales y Carpetas'
+$lblEmpsTitle.Font = New-Object System.Drawing.Font('Segoe UI', 16, [System.Drawing.FontStyle]::Bold)
+$lblEmpsTitle.Location = New-Object System.Drawing.Point(0, 4); $lblEmpsTitle.Size = New-Object System.Drawing.Size(800, 34)
+$viewEmps.Controls.Add($lblEmpsTitle)
+
+$btnEmpAddBig = New-Object System.Windows.Forms.Button
+$btnEmpAddBig.Text = '+ Agregar Nueva Empresa o Sucursal'
+$btnEmpAddBig.BackColor = [System.Drawing.Color]::FromArgb(79, 70, 229); $btnEmpAddBig.ForeColor = [System.Drawing.Color]::White
+$btnEmpAddBig.FlatStyle = 'Flat'; $btnEmpAddBig.FlatAppearance.BorderSize = 0
+$btnEmpAddBig.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
+$btnEmpAddBig.Location = New-Object System.Drawing.Point(0, 52); $btnEmpAddBig.Size = New-Object System.Drawing.Size(340, 52)
+$viewEmps.Controls.Add($btnEmpAddBig)
+
+$btnNormPlan = New-Object System.Windows.Forms.Button
+$btnNormPlan.Text = 'Auditar Nombres de Carpetas (Simulacion)'
+$btnNormPlan.FlatStyle = 'Flat'; $btnNormPlan.Font = New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)
+$btnNormPlan.Location = New-Object System.Drawing.Point(356, 52); $btnNormPlan.Size = New-Object System.Drawing.Size(340, 52)
+$viewEmps.Controls.Add($btnNormPlan)
+
+$txtEmpOut = New-Object System.Windows.Forms.TextBox
+$txtEmpOut.Multiline = $true; $txtEmpOut.ReadOnly = $true; $txtEmpOut.ScrollBars = 'Vertical'
+$txtEmpOut.Font = New-Object System.Drawing.Font('Consolas', 10)
+$txtEmpOut.Location = New-Object System.Drawing.Point(0, 120); $txtEmpOut.Size = New-Object System.Drawing.Size(945, 520)
+$txtEmpOut.Anchor = 'Top, Bottom, Left, Right'
+$viewEmps.Controls.Add($txtEmpOut)
+
+# ==================== TEMA CLARO / OSCURO ====================
+function Apply-Theme([bool]$dark) {
+    $script:darkMode = $dark
+    $bgMain = if ($dark) { [System.Drawing.Color]::FromArgb(17, 24, 39) } else { [System.Drawing.Color]::FromArgb(241, 245, 249) }
+    $bgCard = if ($dark) { [System.Drawing.Color]::FromArgb(30, 41, 59) } else { [System.Drawing.Color]::White }
+    $fgText = if ($dark) { [System.Drawing.Color]::FromArgb(241, 245, 249) } else { [System.Drawing.Color]::FromArgb(15, 23, 42) }
+    $fgSub  = if ($dark) { [System.Drawing.Color]::FromArgb(148, 163, 184) } else { [System.Drawing.Color]::FromArgb(100, 116, 139) }
+    $bgInp  = if ($dark) { [System.Drawing.Color]::FromArgb(15, 23, 42) } else { [System.Drawing.Color]::White }
+    $bgGridAlt = if ($dark) { [System.Drawing.Color]::FromArgb(36, 48, 68) } else { [System.Drawing.Color]::FromArgb(248, 250, 252) }
+    $bgHdr  = if ($dark) { [System.Drawing.Color]::FromArgb(15, 23, 42) } else { [System.Drawing.Color]::FromArgb(226, 232, 240) }
+
+    $form.BackColor = $bgMain; $mainContainer.BackColor = $bgMain
+    $viewCerts.BackColor = $bgMain; $viewCloud.BackColor = $bgMain; $viewEmps.BackColor = $bgMain
+    $pnlStatusBar.BackColor = $bgMain
+
+    foreach ($k in @($kpi1,$kpi2,$kpi3,$kpi4)) {
+        $k.Card.BackColor = $bgCard
+        $k.Title.ForeColor = $fgSub
+        $k.Val.ForeColor = $fgText
+        $k.Sub.ForeColor = $fgSub
+    }
+    foreach ($p in @($pnlControls, $pnlConnDrive, $pnlConnMail, $pnlRunBackup)) {
+        $p.BackColor = $bgCard
+        foreach ($ctrl in $p.Controls) {
+            if ($ctrl -is [System.Windows.Forms.Label] -and $ctrl -ne $lblVigencia) { $ctrl.ForeColor = $fgText }
+            elseif ($ctrl -is [System.Windows.Forms.CheckBox] -or $ctrl -is [System.Windows.Forms.RadioButton]) { $ctrl.ForeColor = $fgText }
+            elseif ($ctrl -is [System.Windows.Forms.TextBox] -or $ctrl -is [System.Windows.Forms.ComboBox] -or $ctrl -is [System.Windows.Forms.NumericUpDown]) {
+                $ctrl.BackColor = $bgInp; $ctrl.ForeColor = $fgText
+            }
+        }
+    }
+    foreach ($lbl in @($lblBuscar,$lblFiltro,$lblMatchCount,$lblCloudTitle,$lblCloudDesc,$lblEmpsTitle)) { $lbl.ForeColor = $fgText }
+    foreach ($tb in @($txtBuscar,$cmbFiltro,$txtCloudLog,$txtEmpOut)) { $tb.BackColor = $bgInp; $tb.ForeColor = $fgText }
+    foreach ($b in @($btnAuto,$btnNuevaEmpQuick,$btnOpenDriveWeb,$btnTestMail,$btnOpenBackups,$btnNormPlan)) {
+        $b.BackColor = if ($dark) { [System.Drawing.Color]::FromArgb(51, 65, 85) } else { [System.Drawing.Color]::FromArgb(226, 232, 240) }
+        $b.ForeColor = $fgText
+    }
+    $lblStatus.ForeColor = $fgText
+
+    $grid.BackgroundColor = $bgCard
+    $grid.GridColor = if ($dark) { [System.Drawing.Color]::FromArgb(51, 65, 85) } else { [System.Drawing.Color]::FromArgb(226, 232, 240) }
+    $grid.ColumnHeadersDefaultCellStyle.BackColor = $bgHdr
+    $grid.ColumnHeadersDefaultCellStyle.ForeColor = $fgText
+    $grid.DefaultCellStyle.BackColor = $bgCard
+    $grid.DefaultCellStyle.ForeColor = $fgText
+    $grid.DefaultCellStyle.SelectionBackColor = if ($dark) { [System.Drawing.Color]::FromArgb(37, 99, 235) } else { [System.Drawing.Color]::FromArgb(219, 234, 254) }
+    $grid.DefaultCellStyle.SelectionForeColor = if ($dark) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(15, 23, 42) }
+    $grid.AlternatingRowsDefaultCellStyle.BackColor = $bgGridAlt
+    $grid.AlternatingRowsDefaultCellStyle.ForeColor = $fgText
+
+    $btnTheme.Text = if ($dark) { '   Tema Claro' } else { '   Tema Oscuro' }
+    Render-FilteredGrid
+}
+
+function Switch-View([string]$name) {
+    $script:currentView = $name
+    $viewCerts.Visible = ($name -eq 'Certificados')
+    $viewCloud.Visible = ($name -eq 'Drive')
+    $viewEmps.Visible  = ($name -eq 'Empresas')
+
+    $activeBg = [System.Drawing.Color]::FromArgb(37, 99, 235)
+    $idleBg   = [System.Drawing.Color]::Transparent
+    $btnNavCerts.BackColor = if ($name -eq 'Certificados') { $activeBg } else { $idleBg }
+    $btnNavCerts.ForeColor = if ($name -eq 'Certificados') { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(203, 213, 225) }
+    $btnNavCloud.BackColor = if ($name -eq 'Drive') { $activeBg } else { $idleBg }
+    $btnNavCloud.ForeColor = if ($name -eq 'Drive') { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(203, 213, 225) }
+    $btnNavEmps.BackColor  = if ($name -eq 'Empresas') { $activeBg } else { $idleBg }
+    $btnNavEmps.ForeColor  = if ($name -eq 'Empresas') { [System.Drawing.Color]::White } else { [System.Drawing.Color]::FromArgb(203, 213, 225) }
+
+    if ($name -eq 'Drive') { Refresh-CloudStatus }
+}
+
+function Refresh-CloudStatus() {
+    try {
+        $st = & $respaldoScript -Accion Estado
+        if ($st.DriveConectado) {
+            $lblDrvSt.Text = "CONECTADO a carpeta CERTIFICADOS PAPA`r`nID: $($st.DriveFolderId)"
+            $lblDrvSt.ForeColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+            $kpi4.Sub.Text = 'Drive: Conectado'
+        } else {
+            $lblDrvSt.Text = "SIN CONECTAR. Pulse el boton azul para autorizar en tu navegador (1 sola vez)."
+            $lblDrvSt.ForeColor = [System.Drawing.Color]::FromArgb(217, 119, 6)
+            $kpi4.Sub.Text = 'Drive: Pendiente'
+        }
+        if ($st.CorreoConfigurado) {
+            $lblMailSt.Text = "CONFIGURADO como $($st.GmailFrom)`r`nPapa: $($st.EmailPapa) | Prueba: $($st.EmailPrueba)"
+            $lblMailSt.ForeColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+        } else {
+            $lblMailSt.Text = "SIN CONFIGURAR. Pulse 'Configurar Gmail' y pegue su Contrasena de Aplicacion."
+            $lblMailSt.ForeColor = [System.Drawing.Color]::FromArgb(217, 119, 6)
+        }
+        $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+        if (-not $txtZipName.Text.Trim()) {
+            $leaf = if ($script:raiz) { Split-Path $script:raiz -Leaf } else { "CERTIFICADOS $mOrig $aOrig" }
+            $txtZipName.Text = "$leaf - $(Get-Date -Format 'yyyy-MM-dd').zip"
+        }
+    } catch {}
+}
 
 function Set-BusyBanner([string]$msg, [int]$val = 0, [int]$max = 100) {
-    $lblStatus.BackColor = [System.Drawing.Color]::FromArgb(255, 243, 190)
-    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(140, 70, 0)
-    $lblStatus.Text = "  [TRABAJANDO - NO CIERRE LA VENTANA]  $msg"
+    $lblStatus.BackColor = [System.Drawing.Color]::FromArgb(254, 243, 199)
+    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(146, 64, 14)
+    $lblStatus.Text = "  [TRABAJANDO]  $msg"
     if ($max -gt 0) {
         $prog.Maximum = $max
         $prog.Value = [Math]::Min([Math]::Max($val, 0), $max)
@@ -723,21 +1056,15 @@ function Set-BusyBanner([string]$msg, [int]$val = 0, [int]$max = 100) {
 
 function Set-IdleBanner([string]$msg) {
     $lblStatus.BackColor = [System.Drawing.Color]::Transparent
-    $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(20, 20, 20)
+    $lblStatus.ForeColor = if ($script:darkMode) { [System.Drawing.Color]::FromArgb(241, 245, 249) } else { [System.Drawing.Color]::FromArgb(15, 23, 42) }
     $lblStatus.Text = $msg
     [System.Windows.Forms.Application]::DoEvents()
 }
 
 function Set-AllButtonsEnabled([bool]$enabled) {
-    $btnGenerar.Enabled = $enabled
-    $btnSimular.Enabled = $enabled
-    $btnDeshacer.Enabled = $enabled
-    $btnCambiarCarpeta.Enabled = $enabled
-    $btnAuto.Enabled = $enabled
-    $btnNuevaEmp.Enabled = $enabled
-    $cmbMes.Enabled = $enabled
-    $numAnio.Enabled = $enabled
-    $txtFolioIni.Enabled = $enabled
+    foreach ($c in @($btnGenerar,$btnSimular,$btnDeshacer,$btnAuto,$btnTopBackup,$btnNuevaEmpQuick,$cmbMes,$numAnio,$txtFolioIni,$btnQuickBackup,$btnSideCambiar)) {
+        $c.Enabled = $enabled
+    }
 }
 
 function Get-DesiredStartFolio([int]$defaultStart) {
@@ -755,106 +1082,108 @@ function Update-HeaderLabels([bool]$resetFolioBox = $false) {
     $next2 = Get-NextMonth $mDest $aDest
     $mHasta = $next2.Mes; $aHasta = $next2.Anio
 
-    $lblTargetInfo.Text = "MES A CREAR:  $mDest $aDest   (Validez: Desde el 01 de $mDest $aDest  al  15 de $mHasta $aHasta)"
+    $lblVigencia.Text = "Validez: 01 $mDest $aDest -> 15 $mHasta $aHasta"
+    $kpi1.Val.Text = "$mOrig $aOrig"
+    $kpi2.Val.Text = "$mDest $aDest"
+    $kpi4.Val.Text = $script:lastTimeText
+    if ($script:raiz) { $lblSideFolder.Text = Split-Path $script:raiz -Leaf }
 
     $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
     if (Test-InventoryValid $invPath $mOrig $aOrig) {
         $rows = @(Import-Csv -LiteralPath $invPath)
         $nums = @($rows | Where-Object { $_.FolioNum -match '^\d+$' } | ForEach-Object { [int]$_.FolioNum })
         if ($nums.Count -gt 0) {
-            $minF = ($nums | Measure-Object -Minimum).Minimum
             $maxF = ($nums | Measure-Object -Maximum).Maximum
             $autoStart = $maxF + 1
             if ($resetFolioBox -or -not ($txtFolioIni.Text.Trim())) {
-                $script:suppressEvents = $true
-                $txtFolioIni.Text = Format-Folio $autoStart
-                $script:suppressEvents = $false
+                $script:suppressEvents = $true; $txtFolioIni.Text = Format-Folio $autoStart; $script:suppressEvents = $false
             }
             $newStart = Get-DesiredStartFolio $autoStart
             $newEnd = $newStart + $rows.Count - 1
             $dups = @($nums | Group-Object | Where-Object { $_.Count -gt 1 })
-            $dupNote = if ($dups.Count -gt 0) { "  |  Aviso: $($dups.Count) folios repetidos en $mOrig (se corregiran en $mDest)" } else { '' }
-            $lblSummaryInfo.Text = "$mOrig ${aOrig}: $($rows.Count) certificados (Max folio: $(Format-Folio $maxF)) -> Nuevos folios: $(Format-Folio $newStart) al $(Format-Folio $newEnd)$dupNote"
+            $kpi1.Sub.Text = "$($rows.Count) docs (Max: $(Format-Folio $maxF))"
+            $kpi2.Sub.Text = "Folios $(Format-Folio $newStart) al $(Format-Folio $newEnd)"
+            if ($dups.Count -gt 0) { $kpi1.Sub.Text += " · $($dups.Count) dup" }
             return
         }
     }
     $diskCnt = @(Get-MonthFilesOnDisk $mOrig $aOrig).Count
-    if ($resetFolioBox) {
-        $script:suppressEvents = $true
-        $txtFolioIni.Text = ''
-        $script:suppressEvents = $false
+    if ($resetFolioBox) { $script:suppressEvents = $true; $txtFolioIni.Text = ''; $script:suppressEvents = $false }
+    $kpi1.Sub.Text = "$diskCnt archivos en disco"
+    $kpi2.Sub.Text = 'Pulse Revisar / Simular'
+}
+
+function Render-FilteredGrid() {
+    $q = $txtBuscar.Text.Trim()
+    $flt = [string]$cmbFiltro.SelectedItem
+    $grid.Rows.Clear()
+    $shown = 0
+    foreach ($it in $script:allGridItems) {
+        if ($flt -eq 'Listos para crear' -and $it.Estado -ne 'LISTO PARA CREAR') { continue }
+        if ($flt -eq 'Ya existen' -and $it.Estado -ne 'YA EXISTE') { continue }
+        if ($flt -eq 'Con error' -and $it.Estado -notlike 'ERROR*') { continue }
+        if ($q) {
+            $hay = "$($it.Num) $($it.Empresa) $($it.ArchivoNuevo) $($it.FolioAnt) $($it.FolioNuevo) $($it.Estado)"
+            if ($hay.IndexOf($q, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        }
+        $rowIdx = $grid.Rows.Add('Abrir', $it.Num, $it.Empresa, $it.ArchivoNuevo, $it.FolioAnt, $it.FolioNuevo, $it.Estado)
+        $grid.Rows[$rowIdx].Tag = $it
+        if ($it.Estado -eq 'YA EXISTE') {
+            $grid.Rows[$rowIdx].DefaultCellStyle.BackColor = if ($script:darkMode) { [System.Drawing.Color]::FromArgb(20, 62, 42) } else { [System.Drawing.Color]::FromArgb(220, 252, 231) }
+            $grid.Rows[$rowIdx].DefaultCellStyle.ForeColor = if ($script:darkMode) { [System.Drawing.Color]::FromArgb(187, 247, 208) } else { [System.Drawing.Color]::FromArgb(20, 83, 45) }
+        } elseif ($it.Estado -like 'ERROR*') {
+            $grid.Rows[$rowIdx].DefaultCellStyle.BackColor = if ($script:darkMode) { [System.Drawing.Color]::FromArgb(95, 25, 25) } else { [System.Drawing.Color]::FromArgb(254, 226, 226) }
+            $grid.Rows[$rowIdx].DefaultCellStyle.ForeColor = if ($script:darkMode) { [System.Drawing.Color]::FromArgb(254, 202, 202) } else { [System.Drawing.Color]::FromArgb(153, 27, 27) }
+        }
+        $grid.Rows[$rowIdx].Cells['Abrir'].Style.BackColor = [System.Drawing.Color]::FromArgb(22, 163, 74)
+        $grid.Rows[$rowIdx].Cells['Abrir'].Style.ForeColor = [System.Drawing.Color]::White
+        $shown++
     }
-    if ($diskCnt -gt 0) {
-        $lblSummaryInfo.Text = "Se detectaron $diskCnt archivos de $mOrig $aOrig en la carpeta. Pulse 'PASO 1: Revisar y Simular' para leer sus folios."
-    } else {
-        $lblSummaryInfo.Text = "No se encontraron archivos de $mOrig en las carpetas del anio $aOrig."
-    }
+    $lblMatchCount.Text = "Mostrando $shown de $($script:allGridItems.Count)"
 }
 
 function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox = $false) {
     if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) { return }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
     if (-not $mOrig) { return }
-    $next1 = Get-NextMonth $mOrig $aOrig
-    $mDest = $next1.Mes; $aDest = $next1.Anio
+    $next1 = Get-NextMonth $mOrig $aOrig; $mDest = $next1.Mes; $aDest = $next1.Anio
 
     $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
     $validInv = Test-InventoryValid $invPath $mOrig $aOrig
+    $readTimeNote = ''
 
     if ($forceExtract -or -not $validInv) {
         $diskFiles = @(Get-MonthFilesOnDisk $mOrig $aOrig)
         if ($diskFiles.Count -eq 0) {
-            $grid.Rows.Clear()
-            Update-HeaderLabels $true
+            $script:allGridItems = @(); Render-FilteredGrid; Update-HeaderLabels $true
+            $kpi3.Val.Text = '0 / 0'; $kpi3.Sub.Text = 'Sin archivos'
             Set-IdleBanner "No se encontraron certificados de $mOrig en las carpetas del anio $aOrig."
-            if ($forceExtract) {
-                [System.Windows.Forms.MessageBox]::Show($form, "No se encontraron archivos de $mOrig en las carpetas del anio $aOrig.", 'Sin archivos', 'OK', 'Warning') | Out-Null
-            }
             return
         }
-
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Set-AllButtonsEnabled $false
+        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; Set-AllButtonsEnabled $false
         $swRead = [System.Diagnostics.Stopwatch]::StartNew()
-        Set-BusyBanner "Iniciando Microsoft Word para leer $($diskFiles.Count) documentos de $mOrig $aOrig..." 0 $diskFiles.Count
+        Set-BusyBanner "Iniciando Word para leer $($diskFiles.Count) documentos de $mOrig $aOrig..." 0 $diskFiles.Count
         try {
             $cb = {
                 param($idx, $tot, $rel)
                 $pct = [int](($idx / [double]$tot) * 100)
-                $shortName = Split-Path $rel -Leaf
                 $elap = $swRead.Elapsed.ToString('mm\:ss')
-                Set-BusyBanner "Leyendo documento $idx de $tot ($pct%) [$elap]: $shortName" $idx $tot
+                Set-BusyBanner "Leyendo $idx de $tot ($pct%) [$elap]: $(Split-Path $rel -Leaf)" $idx $tot
             }
             & (Join-Path $tools 'extraer-mes.ps1') -Mes $mOrig -Anio $aOrig -Raiz $script:raiz -OnProgress $cb | Out-Null
             $swRead.Stop()
-            $readTimeNote = "  |  Lectura: $(Format-Duration $swRead.Elapsed)"
+            $script:lastTimeText = Format-Duration $swRead.Elapsed
+            $readTimeNote = "  |  Lectura: $($script:lastTimeText)"
         } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
-            Set-AllButtonsEnabled $true
+            $form.Cursor = [System.Windows.Forms.Cursors]::Default; Set-AllButtonsEnabled $true
         }
-    } else {
-        $readTimeNote = ''
     }
 
-    if (-not (Test-Path -LiteralPath $invPath)) {
-        $grid.Rows.Clear()
-        Update-HeaderLabels $true
-        Set-IdleBanner "No se pudo leer el inventario de $mOrig $aOrig."
-        return
-    }
-
+    if (-not (Test-Path -LiteralPath $invPath)) { return }
     $rows = @(Import-Csv -LiteralPath $invPath)
-    foreach ($r in $rows) {
-        if ($r.Rel) { $r.Path = Join-Path $script:raiz $r.Rel.TrimStart('\') }
-    }
-    if ($rows.Count -eq 0) {
-        $grid.Rows.Clear()
-        Update-HeaderLabels $true
-        return
-    }
+    foreach ($r in $rows) { if ($r.Rel) { $r.Path = Join-Path $script:raiz $r.Rel.TrimStart('\') } }
+    if ($rows.Count -eq 0) { return }
 
-    # Si falta algun folio, ofrecer ingresarlo manualmente
     $faltantes = @($rows | Where-Object { $_.FolioNum -notmatch '^\d+$' })
     if ($faltantes.Count -gt 0) {
         $manualPath = Join-Path $tools 'folios-manuales.csv'
@@ -862,14 +1191,11 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
         foreach ($f in $faltantes) {
             $val = Request-ManualFolio $f.Rel $f.FileName
             if ($val -match '^[0-9\.]+$') {
-                $f.FolioRaw = $val
-                $f.FolioNum = ($val -replace '\.', '')
+                $f.FolioRaw = $val; $f.FolioNum = ($val -replace '\.', '')
                 $manualList = @($manualList | Where-Object { $_.Rel -ne $f.Rel }) + @([pscustomobject]@{ Rel = $f.Rel; Folio = $val })
             }
         }
-        if ($manualList.Count -gt 0) {
-            $manualList | Export-Csv -LiteralPath $manualPath -NoTypeInformation -Encoding UTF8
-        }
+        if ($manualList.Count -gt 0) { $manualList | Export-Csv -LiteralPath $manualPath -NoTypeInformation -Encoding UTF8 }
         $rows | Export-Csv -LiteralPath $invPath -NoTypeInformation -Encoding UTF8
     }
 
@@ -877,13 +1203,10 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
     $maxFolio = if ($nums.Count -gt 0) { ($nums | Measure-Object -Maximum).Maximum } else { 0 }
     $autoStart = $maxFolio + 1
     if ($resetFolioBox -or -not ($txtFolioIni.Text.Trim())) {
-        $script:suppressEvents = $true
-        $txtFolioIni.Text = Format-Folio $autoStart
-        $script:suppressEvents = $false
+        $script:suppressEvents = $true; $txtFolioIni.Text = Format-Folio $autoStart; $script:suppressEvents = $false
     }
     $nextFolio = Get-DesiredStartFolio $autoStart
 
-    # Cargar posibles errores del ultimo log del mes destino para mostrarlos en rojo
     $errByRel = @{}
     $destLogPath = Join-Path $tools ("log-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
     if (Test-Path -LiteralPath $destLogPath) {
@@ -892,8 +1215,7 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
         }
     }
 
-    $grid.Rows.Clear()
-    $i = 0; $listos = 0; $existentes = 0; $erroresPrev = 0
+    $items = @(); $i = 0; $listos = 0; $existentes = 0; $erroresPrev = 0
     foreach ($r in $rows) {
         $i++
         $newName = Get-NewFileName $r.FileName $mOrig $mDest $aOrig $aDest
@@ -902,248 +1224,168 @@ function Load-SimulationGrid([bool]$forceExtract = $false, [bool]$resetFolioBox 
             Join-Path (Split-Path $srcDir -Parent) "$aDest"
         } else { $srcDir }
         $dstPath = Join-Path $dstDir $newName
-
-        $newFolioStr = Format-Folio $nextFolio
-        $nextFolio++
+        $newFolioStr = Format-Folio $nextFolio; $nextFolio++
 
         $yaExiste = Test-Path -LiteralPath $dstPath
-        $estado = if ($yaExiste) {
-            $existentes++; 'YA EXISTE'
-        } elseif ($errByRel.ContainsKey($r.Rel)) {
-            $erroresPrev++; "ERROR: $($errByRel[$r.Rel])"
-        } else {
-            $listos++; 'LISTO PARA CREAR'
-        }
+        $estado = if ($yaExiste) { $existentes++; 'YA EXISTE' }
+                  elseif ($errByRel.ContainsKey($r.Rel)) { $erroresPrev++; "ERROR: $($errByRel[$r.Rel])" }
+                  else { $listos++; 'LISTO PARA CREAR' }
         $parts = $r.Rel.TrimStart('\') -split '\\'
         $emp = if ($parts.Count -ge 2) { "$($parts[0]) \ $($parts[1])" } else { $parts[0] }
-
-        $rowIdx = $grid.Rows.Add('Abrir', $i, $emp, $newName, $r.FolioRaw, $newFolioStr, $estado)
-        $grid.Rows[$rowIdx].Tag = @{ SrcPath = $r.Path; DstPath = $dstPath; Rel = $r.Rel }
-        if ($yaExiste) {
-            $grid.Rows[$rowIdx].DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(230, 245, 230)
-        } elseif ($estado -like 'ERROR*') {
-            $grid.Rows[$rowIdx].DefaultCellStyle.BackColor = [System.Drawing.Color]::FromArgb(255, 228, 228)
-            $grid.Rows[$rowIdx].DefaultCellStyle.ForeColor = [System.Drawing.Color]::FromArgb(160, 20, 20)
+        $items += [pscustomobject]@{
+            Num = $i; Empresa = $emp; ArchivoNuevo = $newName; FolioAnt = $r.FolioRaw; FolioNuevo = $newFolioStr
+            Estado = $estado; SrcPath = $r.Path; DstPath = $dstPath; Rel = $r.Rel
         }
-        $grid.Rows[$rowIdx].Cells['Abrir'].Style.BackColor = [System.Drawing.Color]::FromArgb(34, 150, 70)
-        $grid.Rows[$rowIdx].Cells['Abrir'].Style.ForeColor = [System.Drawing.Color]::White
     }
-
+    $script:allGridItems = $items
+    Render-FilteredGrid
     Update-HeaderLabels $false
+    $kpi3.Val.Text = "$existentes / $($rows.Count)"
+    $kpi3.Sub.Text = "$listos por crear" + $(if ($erroresPrev -gt 0) { " · $erroresPrev errores" } else { ' · OK' })
     $prog.Maximum = [Math]::Max(1, $rows.Count); $prog.Value = $rows.Count
-    $errText = if ($erroresPrev -gt 0) { ", $erroresPrev con error" } else { '' }
-    Set-IdleBanner "Carpeta: $(Split-Path $script:raiz -Leaf)  |  $($rows.Count) certificados ($listos por crear, $existentes ya creados$errText)$readTimeNote"
+    Set-IdleBanner "Listo · $($rows.Count) certificados ($listos por crear, $existentes ya existen)$readTimeNote"
 }
 
 function Open-RowDocument([int]$rowIndex) {
     if ($rowIndex -lt 0 -or $rowIndex -ge $grid.Rows.Count) { return }
-    $tag = $grid.Rows[$rowIndex].Tag
-    if (-not $tag) { return }
-    if ($tag.DstPath -and (Test-Path -LiteralPath $tag.DstPath)) {
-        Start-Process -FilePath $tag.DstPath
-    } elseif ($tag.SrcPath -and (Test-Path -LiteralPath $tag.SrcPath)) {
-        Start-Process -FilePath $tag.SrcPath
-    }
+    $it = $grid.Rows[$rowIndex].Tag
+    if (-not $it) { return }
+    if ($it.DstPath -and (Test-Path -LiteralPath $it.DstPath)) { Start-Process -FilePath $it.DstPath }
+    elseif ($it.SrcPath -and (Test-Path -LiteralPath $it.SrcPath)) { Start-Process -FilePath $it.SrcPath }
 }
-
-$grid.Add_CellContentClick({
-    param($sender, $e)
-    if ($e.RowIndex -ge 0 -and $grid.Columns[$e.ColumnIndex].Name -eq 'Abrir') {
-        Open-RowDocument $e.RowIndex
-    }
-})
-
-$grid.Add_CellDoubleClick({
-    param($sender, $e)
-    Open-RowDocument $e.RowIndex
-})
-
-function On-MonthOrYearChanged() {
-    if ($script:suppressEvents) { return }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
-    $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
-    if (Test-InventoryValid $invPath $mOrig $aOrig) {
-        Load-SimulationGrid $false $true
-    } else {
-        $grid.Rows.Clear()
-        Update-HeaderLabels $true
-        $cnt = @(Get-MonthFilesOnDisk $mOrig $aOrig).Count
-        if ($cnt -gt 0) {
-            Set-IdleBanner "Mes cambiado a $mOrig $aOrig ($cnt archivos encontrados). Pulse 'PASO 1: Revisar y Simular' para cargarlos."
-        } else {
-            Set-IdleBanner "No se encontraron archivos de $mOrig en las carpetas del anio $aOrig."
-        }
-    }
-}
-
-$cmbMes.Add_SelectedIndexChanged({ On-MonthOrYearChanged })
-$numAnio.Add_ValueChanged({ On-MonthOrYearChanged })
-$txtFolioIni.Add_Leave({
-    if ($script:suppressEvents) { return }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
-    $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
-    if (Test-InventoryValid $invPath $mOrig $aOrig) {
-        Load-SimulationGrid $false $false
-    }
-})
 
 function Select-DetectedMonthAndLoad([bool]$autoLoadIfValid = $true) {
     $det = Find-LatestBaseMonth
     $script:suppressEvents = $true
-    $cmbMes.SelectedItem = $det.Mes
-    $numAnio.Value = $det.Anio
+    $cmbMes.SelectedItem = $det.Mes; $numAnio.Value = $det.Anio
     $script:suppressEvents = $false
     Update-HeaderLabels $true
     $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $det.Mes.ToLowerInvariant(), $det.Anio)
     if ($autoLoadIfValid -and (Test-InventoryValid $invPath $det.Mes $det.Anio)) {
         Load-SimulationGrid $false $true
     } else {
-        $grid.Rows.Clear()
-        if ($det.Count -gt 0) {
-            Set-IdleBanner "Carpeta cargada: $(Split-Path $script:raiz -Leaf)  |  Ultimo mes detectado: $($det.Mes) $($det.Anio) ($($det.Count) archivos). Pulse 'PASO 1: Revisar y Simular'."
-        } else {
-            Set-IdleBanner "Carpeta cargada: $(Split-Path $script:raiz -Leaf). No se detectaron carpetas de anio (ej. 2026) con certificados."
-        }
+        $script:allGridItems = @(); Render-FilteredGrid
+        $kpi3.Val.Text = "0 / $($det.Count)"; $kpi3.Sub.Text = 'Pendiente de lectura'
+        Set-IdleBanner "Carpeta cargada: $(Split-Path $script:raiz -Leaf) · Ultimo mes: $($det.Mes) $($det.Anio) ($($det.Count) archivos). Pulse '1. Revisar / Simular'."
     }
 }
 
-$btnCambiarCarpeta.Add_Click({
+# ==================== EVENTOS ====================
+$btnNavCerts.Add_Click({ Switch-View 'Certificados' })
+$btnNavCloud.Add_Click({ Switch-View 'Drive' })
+$btnNavEmps.Add_Click({ Switch-View 'Empresas' })
+$btnQuickBackup.Add_Click({ Switch-View 'Drive' })
+$btnTopBackup.Add_Click({ Switch-View 'Drive' })
+
+$btnTheme.Add_Click({
+    Apply-Theme (-not $script:darkMode)
+    Save-UiTheme $script:darkMode
+})
+
+$btnSideCarpeta.Add_Click({
+    if ($script:raiz -and (Test-Path -LiteralPath $script:raiz)) { Start-Process explorer.exe -ArgumentList "`"$script:raiz`"" }
+})
+$btnSideCambiar.Add_Click({
     $nueva = Select-CertificatesFolder $script:raiz
     if ($nueva) {
-        $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-        Set-BusyBanner "Analizando carpeta seleccionada ($(Split-Path $nueva -Leaf))... Por favor espere..." 20 100
-        try {
-            $script:raiz = $nueva
-            Select-DetectedMonthAndLoad $true
-        } finally {
-            $form.Cursor = [System.Windows.Forms.Cursors]::Default
-        }
+        $script:raiz = $nueva
+        $txtZipName.Text = "$(Split-Path $nueva -Leaf) - $(Get-Date -Format 'yyyy-MM-dd').zip"
+        Select-DetectedMonthAndLoad $true
     }
 })
 
-$btnAuto.Add_Click({
-    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
-        [System.Windows.Forms.MessageBox]::Show($form, 'Primero seleccione una carpeta de certificados.', 'Sin carpeta', 'OK', 'Warning') | Out-Null
-        return
+$txtBuscar.Add_TextChanged({ Render-FilteredGrid })
+$cmbFiltro.Add_SelectedIndexChanged({ Render-FilteredGrid })
+
+$grid.Add_CellContentClick({ param($s,$e); if ($e.RowIndex -ge 0 -and $grid.Columns[$e.ColumnIndex].Name -eq 'Abrir') { Open-RowDocument $e.RowIndex } })
+$grid.Add_CellDoubleClick({ param($s,$e); Open-RowDocument $e.RowIndex })
+
+function On-MonthOrYearChanged() {
+    if ($script:suppressEvents) { return }
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+    $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
+    if (Test-InventoryValid $invPath $mOrig $aOrig) { Load-SimulationGrid $false $true }
+    else {
+        $script:allGridItems = @(); Render-FilteredGrid; Update-HeaderLabels $true
+        $cnt = @(Get-MonthFilesOnDisk $mOrig $aOrig).Count
+        Set-IdleBanner "Mes cambiado a $mOrig $aOrig ($cnt archivos en disco). Pulse '1. Revisar / Simular'."
     }
-    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    Set-BusyBanner "Buscando el ultimo mes en las carpetas... Por favor espere..." 20 100
-    try {
-        Select-DetectedMonthAndLoad $true
-    } finally {
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
-    }
+}
+$cmbMes.Add_SelectedIndexChanged({ On-MonthOrYearChanged })
+$numAnio.Add_ValueChanged({ On-MonthOrYearChanged })
+$txtFolioIni.Add_Leave({
+    if ($script:suppressEvents) { return }
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+    $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
+    if (Test-InventoryValid $invPath $mOrig $aOrig) { Load-SimulationGrid $false $false }
 })
+
+$btnAuto.Add_Click({ Select-DetectedMonthAndLoad $true })
 
 $btnSimular.Add_Click({
-    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
-        [System.Windows.Forms.MessageBox]::Show($form, 'Primero seleccione la carpeta de certificados.', 'Sin carpeta', 'OK', 'Warning') | Out-Null
-        return
-    }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
+    if (-not $script:raiz) { return }
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
     $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
     if (Test-InventoryValid $invPath $mOrig $aOrig) {
-        $r = [System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "El inventario de $mOrig $aOrig ya esta listo.`r`n`r`n" +
-            "- Pulse 'SI' si modifico algun certificado manualmente en Word y desea volver a leer todos los documentos desde cero (toma ~1 a 2 minutos).`r`n" +
-            "- Pulse 'NO' para actualizar la vista previa instantaneamente.",
-            'Revisar y Simular', 'YesNoCancel', 'Question', 'Button2'
-        )
-        if ($r -eq [System.Windows.Forms.DialogResult]::Yes) {
-            Load-SimulationGrid $true $true
-        } elseif ($r -eq [System.Windows.Forms.DialogResult]::No) {
-            Load-SimulationGrid $false $false
-        }
-    } else {
-        Load-SimulationGrid $true $true
-    }
+        $r = [System.Windows.Forms.MessageBox]::Show($form, "El inventario de $mOrig $aOrig ya esta listo.`r`n- SI: releer los documentos en Word desde cero.`r`n- NO: actualizar vista previa instantanea.", 'Revisar / Simular', 'YesNoCancel', 'Question', 'Button2')
+        if ($r -eq [System.Windows.Forms.DialogResult]::Yes) { Load-SimulationGrid $true $true }
+        elseif ($r -eq [System.Windows.Forms.DialogResult]::No) { Load-SimulationGrid $false $false }
+    } else { Load-SimulationGrid $true $true }
 })
 
 $btnGenerar.Add_Click({
-    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
-        [System.Windows.Forms.MessageBox]::Show($form, 'Primero seleccione la carpeta de certificados.', 'Sin carpeta', 'OK', 'Warning') | Out-Null
-        return
-    }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
-    $next1 = Get-NextMonth $mOrig $aOrig
-    $mDest = $next1.Mes; $aDest = $next1.Anio
-    $next2 = Get-NextMonth $mDest $aDest
-    $mHasta = $next2.Mes; $aHasta = $next2.Anio
+    if (-not $script:raiz) { return }
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+    $next1 = Get-NextMonth $mOrig $aOrig; $mDest = $next1.Mes; $aDest = $next1.Anio
+    $next2 = Get-NextMonth $mDest $aDest; $mHasta = $next2.Mes; $aHasta = $next2.Anio
 
+    # Limpiar filtro durante generacion para mostrar progreso exacto
+    $txtBuscar.Text = ''; $cmbFiltro.SelectedIndex = 0
     Load-SimulationGrid $false $false
-    if ($grid.Rows.Count -eq 0) { return }
+    if ($script:allGridItems.Count -eq 0) { return }
 
     $invPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mOrig.ToLowerInvariant(), $aOrig)
     $invRows = @(Import-Csv -LiteralPath $invPath)
-    $sinFolio = @($invRows | Where-Object { $_.FolioNum -notmatch '^\d+$' })
-    if ($sinFolio.Count -gt 0) {
-        [System.Windows.Forms.MessageBox]::Show($form, "Aun hay $($sinFolio.Count) documentos sin folio en $mOrig $aOrig. Pulse 'PASO 1: Revisar y Simular' para completarlos.", 'Faltan folios', 'OK', 'Warning') | Out-Null
-        return
+    $nums = @($invRows | Where-Object { $_.FolioNum -match '^\d+$' } | ForEach-Object { [int]$_.FolioNum })
+    if ($nums.Count -lt $invRows.Count) {
+        [System.Windows.Forms.MessageBox]::Show($form, 'Faltan folios por completar en el mes origen.', 'Aviso', 'OK', 'Warning') | Out-Null; return
     }
-    $nums = @($invRows | ForEach-Object { [int]$_.FolioNum })
     $maxFolio = ($nums | Measure-Object -Maximum).Maximum
     $startFolio = Get-DesiredStartFolio ($maxFolio + 1)
     $endFolio = $startFolio + $invRows.Count - 1
     $dups = @($nums | Group-Object | Where-Object { $_.Count -gt 1 })
 
-    $porCrear = 0; $yaExisten = 0
-    foreach ($gr in $grid.Rows) {
-        if ($gr.Cells['Estado'].Value -eq 'YA EXISTE') { $yaExisten++ } else { $porCrear++ }
-    }
+    $porCrear = @($script:allGridItems | Where-Object { $_.Estado -ne 'YA EXISTE' }).Count
+    $yaExisten = $script:allGridItems.Count - $porCrear
     if ($porCrear -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show($form, "Todos los certificados de $mDest $aDest ($yaExisten) ya existen en sus carpetas.", 'Nada pendiente', 'OK', 'Information') | Out-Null
-        return
+        [System.Windows.Forms.MessageBox]::Show($form, "Todos los certificados de $mDest $aDest ($yaExisten) ya existen.", 'Listo', 'OK', 'Information') | Out-Null; return
     }
 
-    $dupWarn = if ($dups.Count -gt 0) {
-        "`r`nAVISO: El mes anterior ($mOrig $aOrig) tenia $($dups.Count) folios repetidos. Los nuevos certificados de $mDest $aDest se crearan con folios UNICOS y correlativos."
-    } else { '' }
-
-    $msg = "¿Confirma que desea CREAR los certificados de $mDest $aDest?`r`n`r`n" +
-           "- Mes origen: $mOrig $aOrig`r`n" +
-           "- Mes nuevo: $mDest $aDest (Carpeta $aDest)`r`n" +
-           "- Validez: Desde el 01 de $mDest $aDest hasta el 15 de $mHasta $aHasta`r`n" +
-           "- Folios nuevos: $(Format-Folio $startFolio) al $(Format-Folio $endFolio)`r`n" +
-           "- Por crear: $porCrear  (Ya existen intactos: $yaExisten)$dupWarn"
-    $ans = [System.Windows.Forms.MessageBox]::Show($form, $msg, "Confirmar Creacion de $mDest $aDest", 'YesNo', 'Question')
+    $dupWarn = if ($dups.Count -gt 0) { "`r`nAVISO: El mes origen tenia $($dups.Count) folios repetidos; los nuevos seran 100% unicos." } else { '' }
+    $ans = [System.Windows.Forms.MessageBox]::Show($form, "¿Crear certificados de $mDest $aDest?`r`n- Validez: 01 $mDest $aDest al 15 $mHasta $aHasta`r`n- Folios: $(Format-Folio $startFolio) al $(Format-Folio $endFolio)`r`n- Por crear: $porCrear (Ya existen: $yaExisten)$dupWarn", "Confirmar $mDest $aDest", 'YesNo', 'Question')
     if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
 
-    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-    Set-AllButtonsEnabled $false
-    $totalDocs = $grid.Rows.Count
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor; Set-AllButtonsEnabled $false
+    $totalDocs = $script:allGridItems.Count
     $prog.Minimum = 0; $prog.Maximum = $totalDocs; $prog.Value = 0
     $swGen = [System.Diagnostics.Stopwatch]::StartNew()
 
     try {
-        Set-BusyBanner "Iniciando Microsoft Word para crear $mDest $aDest (0 de $totalDocs)... Por favor espere..." 0 $totalDocs
-
+        Set-BusyBanner "Iniciando Word para crear $mDest $aDest..." 0 $totalDocs
         $cbGen = {
             param($idx, $tot, $rel)
             $pct = [int](($idx / [double]$tot) * 100)
-            $shortName = Split-Path $rel -Leaf
             $elap = $swGen.Elapsed.ToString('mm\:ss')
-            Set-BusyBanner "Creando y verificando $idx de $tot ($pct%) [$elap]: $shortName" $idx $tot
+            Set-BusyBanner "Creando y verificando $idx de $tot ($pct%) [$elap]: $(Split-Path $rel -Leaf)" $idx $tot
             if ($idx -ge 1 -and $idx -le $grid.Rows.Count) {
                 $grid.Rows[$idx - 1].Cells['Estado'].Value = 'PROCESANDO...'
                 $grid.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $idx - 5)
             }
         }
-        & (Join-Path $tools 'generar-mes.ps1') `
-            -Origen $mOrig -OrigenAnio $aOrig `
-            -Destino $mDest -DestinoAnio $aDest `
-            -HastaMes $mHasta -HastaAnio $aHasta `
-            -FolioInicial $startFolio `
-            -Raiz $script:raiz `
-            -PermitirDuplicadosOrigen `
-            -OnProgress $cbGen | Out-Null
-
+        & (Join-Path $tools 'generar-mes.ps1') -Origen $mOrig -OrigenAnio $aOrig -Destino $mDest -DestinoAnio $aDest -HastaMes $mHasta -HastaAnio $aHasta -FolioInicial $startFolio -Raiz $script:raiz -PermitirDuplicadosOrigen -OnProgress $cbGen | Out-Null
         $swGen.Stop()
         $duracionStr = Format-Duration $swGen.Elapsed
+        $script:lastTimeText = $duracionStr
 
         $logPath = Join-Path $tools ("log-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
         $creadosNuevos = 0; $saltados = 0; $erroresList = @()
@@ -1152,158 +1394,201 @@ $btnGenerar.Add_Click({
             $creadosNuevos = @($lrows | Where-Object { $_.Status -eq 'CREATED-OK' }).Count
             $saltados = @($lrows | Where-Object { $_.Status -eq 'SKIP-ya-existe' }).Count
             $erroresList = @($lrows | Where-Object { $_.Status -eq 'ERROR' })
-
-            # Solo guardamos inventario rapido si TODOS se crearon nuevos sin errores ni archivos previos desconocidos
             $newInvPath = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
             if ($erroresList.Count -eq 0 -and $saltados -eq 0 -and $creadosNuevos -eq $totalDocs) {
-                $newInvRows = @()
-                foreach ($lr in $lrows) {
-                    $newRel = $lr.DestPath.Substring($script:raiz.Length)
-                    $newInvRows += [pscustomobject]@{
-                        Path = $lr.DestPath
-                        Rel = $newRel
-                        FileName = $lr.Dest
-                        FolioRaw = $lr.NewFolio
-                        FolioNum = ($lr.NewFolio -replace '\.', '')
-                        Desde = "Desde el 01 de $mDest $aDest"
-                        Hasta = "Hasta el 15 de $mHasta $aHasta"
-                        MesLabel = "$mDest / $aDest"
-                        Error = ''
+                $newInvRows = foreach ($lr in $lrows) {
+                    [pscustomobject]@{
+                        Path = $lr.DestPath; Rel = $lr.DestPath.Substring($script:raiz.Length); FileName = $lr.Dest
+                        FolioRaw = $lr.NewFolio; FolioNum = ($lr.NewFolio -replace '\.', '')
+                        Desde = "Desde el 01 de $mDest $aDest"; Hasta = "Hasta el 15 de $mHasta $aHasta"; MesLabel = "$mDest / $aDest"; Error = ''
                     }
                 }
                 $newInvRows | Export-Csv -LiteralPath $newInvPath -NoTypeInformation -Encoding UTF8
-            } elseif (Test-Path -LiteralPath $newInvPath) {
-                Remove-Item -LiteralPath $newInvPath -Force -ErrorAction SilentlyContinue
-            }
+            } elseif (Test-Path -LiteralPath $newInvPath) { Remove-Item -LiteralPath $newInvPath -Force -ErrorAction SilentlyContinue }
         }
-
         $prog.Value = $totalDocs
         Load-SimulationGrid $false $false
-
-        if ($erroresList.Count -gt 0) {
-            $detalle = ($erroresList | Select-Object -First 6 | ForEach-Object { "- $(Split-Path $_.Rel -Leaf): $($_.Notes)" }) -join "`r`n"
-            Set-IdleBanner "Terminado con $($erroresList.Count) errores en $duracionStr. Creados: $creadosNuevos | Ya existian: $saltados."
-            [System.Windows.Forms.MessageBox]::Show(
-                $form,
-                "Proceso finalizado con observaciones:`r`n`r`n- Creados correctamente: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: $($erroresList.Count)`r`n- Tiempo total (generacion y verificacion): $duracionStr`r`n`r`nDetalle de errores (marcados en rojo en la tabla):`r`n$detalle",
-                'Finalizado con errores', 'OK', 'Warning'
-            ) | Out-Null
-        } else {
-            Set-IdleBanner "¡Proceso terminado en $duracionStr! Creados: $creadosNuevos | Ya existian: $saltados | Errores: 0."
-            [System.Windows.Forms.MessageBox]::Show(
-                $form,
-                "¡Listo!`r`n`r`nCertificados de $mDest $aDest completados y verificados.`r`n- Creados nuevos: $creadosNuevos`r`n- Ya existian (intactos): $saltados`r`n- Errores: 0`r`n- Tiempo total (generacion y verificacion): $duracionStr",
-                'Proceso Completado', 'OK', 'Information'
-            ) | Out-Null
-        }
+        Set-IdleBanner "Terminado en $duracionStr · Creados: $creadosNuevos | Ya existian: $saltados | Errores: $($erroresList.Count)"
+        $summaryMsg = "Certificados de $mDest $aDest finalizados.`r`n- Creados nuevos: $creadosNuevos`r`n- Ya existian: $saltados`r`n- Errores: $($erroresList.Count)`r`n- Tiempo total (generacion y verificacion): $duracionStr"
+        [System.Windows.Forms.MessageBox]::Show($form, $summaryMsg, 'Proceso Completado', 'OK', $(if ($erroresList.Count -gt 0) { 'Warning' } else { 'Information' })) | Out-Null
     } catch {
-        Set-IdleBanner "Error durante el proceso: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show($form, "Ocurrio un error:`r`n`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+        Set-IdleBanner "Error: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "Error:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
     } finally {
-        $form.Cursor = [System.Windows.Forms.Cursors]::Default
-        Set-AllButtonsEnabled $true
-    }
-})
-
-$btnCarpeta.Add_Click({
-    if ($script:raiz -and (Test-Path -LiteralPath $script:raiz)) {
-        Start-Process explorer.exe -ArgumentList "`"$script:raiz`""
-    } else {
-        [System.Windows.Forms.MessageBox]::Show($form, 'No hay ninguna carpeta seleccionada todavia.', 'Aviso', 'OK', 'Information') | Out-Null
-    }
-})
-
-$btnNuevaEmp.Add_Click({
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
-    $res = Show-NewCompanyOrBranchDialog $mOrig $aOrig
-    if ($res) {
-        Load-SimulationGrid $false $true
-        Set-IdleBanner "Agregado: $($res.Rel) con folio $($res.FolioAsignado). Total ahora: $($res.TotalEnInventario) certificados."
-        [System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "¡Empresa / Sucursal creada con exito!`r`n`r`n" +
-            "- Carpeta: $($res.CarpetaCreada)`r`n" +
-            "- Certificado inicial: $($res.ArchivoCreado)`r`n" +
-            "- Folio asignado en $mOrig ${aOrig}: $($res.FolioAsignado)`r`n" +
-            "- Total de certificados en la secuencia: $($res.TotalEnInventario)`r`n`r`n" +
-            "Ya quedo incluida automaticamente para las proximas generaciones mensuales.",
-            'Creado con exito', 'OK', 'Information'
-        ) | Out-Null
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default; Set-AllButtonsEnabled $true
     }
 })
 
 $btnDeshacer.Add_Click({
-    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) { return }
-    $mOrig = [string]$cmbMes.SelectedItem
-    $aOrig = [int]$numAnio.Value
-    $next1 = Get-NextMonth $mOrig $aOrig
-    $mDest = $next1.Mes; $aDest = $next1.Anio
-
+    if (-not $script:raiz) { return }
+    $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+    $next1 = Get-NextMonth $mOrig $aOrig; $mDest = $next1.Mes; $aDest = $next1.Anio
     $logPath = Join-Path $tools ("log-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
     if (-not (Test-Path -LiteralPath $logPath)) {
-        [System.Windows.Forms.MessageBox]::Show($form, "No hay registro de certificados creados para $mDest $aDest.", 'Nada que deshacer', 'OK', 'Information') | Out-Null
-        return
+        [System.Windows.Forms.MessageBox]::Show($form, "No hay registro de creacion para $mDest $aDest.", 'Aviso', 'OK', 'Information') | Out-Null; return
     }
-    $logRows = @(Import-Csv -LiteralPath $logPath)
-    $toDelete = @($logRows | Where-Object {
-        $_.Status -match '^CREATED' -and
-        $_.DestPath -and
-        $_.DestPath.StartsWith($script:raiz, [System.StringComparison]::OrdinalIgnoreCase) -and
-        (Test-Path -LiteralPath $_.DestPath)
-    })
+    $toDelete = @(Import-Csv -LiteralPath $logPath | Where-Object { $_.Status -match '^CREATED' -and $_.DestPath -and $_.DestPath.StartsWith($script:raiz, [System.StringComparison]::OrdinalIgnoreCase) -and (Test-Path -LiteralPath $_.DestPath) })
     if ($toDelete.Count -eq 0) {
-        [System.Windows.Forms.MessageBox]::Show($form, "No se encontraron archivos creados de $mDest $aDest en esta carpeta para borrar.", 'Nada que deshacer', 'OK', 'Information') | Out-Null
-        return
+        [System.Windows.Forms.MessageBox]::Show($form, "No se encontraron archivos creados de $mDest $aDest.", 'Aviso', 'OK', 'Information') | Out-Null; return
     }
-
     if (Confirm-DoubleVerification $mDest $aDest $toDelete.Count) {
-        $borrados = 0
-        foreach ($item in $toDelete) {
-            if (Test-Path -LiteralPath $item.DestPath) {
-                Remove-Item -LiteralPath $item.DestPath -Force
-                $borrados++
-            }
-        }
+        foreach ($item in $toDelete) { Remove-Item -LiteralPath $item.DestPath -Force -ErrorAction SilentlyContinue }
         Remove-Item -LiteralPath $logPath -Force -ErrorAction SilentlyContinue
-        $invDest = Join-Path $tools ("inventario-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)
-        Remove-Item -LiteralPath $invDest -Force -ErrorAction SilentlyContinue
-
+        Remove-Item -LiteralPath (Join-Path $tools ("inventario-{0}-{1}.csv" -f $mDest.ToLowerInvariant(), $aDest)) -Force -ErrorAction SilentlyContinue
         Load-SimulationGrid $false $false
-        Set-IdleBanner "Se deshizo el mes $mDest $aDest ($borrados archivos eliminados)."
-        [System.Windows.Forms.MessageBox]::Show($form, "Se eliminaron correctamente los $borrados certificados de $mDest $aDest.", 'Deshacer completado', 'OK', 'Information') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($form, "Eliminados $($toDelete.Count) certificados de $mDest $aDest.", 'Deshacer completado', 'OK', 'Information') | Out-Null
     }
 })
 
-# Inicializacion segura al mostrarse la ventana (sin disparos falsos de eventos)
+$addCompanyHandler = {
+    $res = Show-NewCompanyOrBranchDialog ([string]$cmbMes.SelectedItem) ([int]$numAnio.Value)
+    if ($res) {
+        Load-SimulationGrid $false $true
+        [System.Windows.Forms.MessageBox]::Show($form, "Creado con exito!`r`nCarpeta: $($res.CarpetaCreada)`r`nFolio: $($res.FolioAsignado)", 'Listo', 'OK', 'Information') | Out-Null
+    }
+}
+$btnNuevaEmpQuick.Add_Click($addCompanyHandler)
+$btnEmpAddBig.Add_Click($addCompanyHandler)
+
+$btnNormPlan.Add_Click({
+    if (-not $script:raiz) { return }
+    $txtEmpOut.Text = "Ejecutando auditoria de carpetas en $($script:raiz)...`r`n"
+    [System.Windows.Forms.Application]::DoEvents()
+    $out = & (Join-Path $tools 'normalizar-carpetas.ps1') -Raiz $script:raiz *>&1 | Out-String
+    $txtEmpOut.Text = $out
+})
+
+# -------- EVENTOS VISTA DRIVE Y CORREO --------
+function Append-CloudLog([string]$msg) {
+    $txtCloudLog.AppendText("[$(Get-Date -Format 'HH:mm:ss')] $msg`r`n")
+    $txtCloudLog.SelectionStart = $txtCloudLog.TextLength
+    $txtCloudLog.ScrollToCaret()
+    [System.Windows.Forms.Application]::DoEvents()
+}
+
+$btnOpenDriveWeb.Add_Click({ Start-Process 'https://drive.google.com/drive/folders/1q9ntLBVal9W9IBVFAgoF66fr4AbVombK' })
+
+$btnConnectDrive.Add_Click({
+    $btnConnectDrive.Enabled = $false; $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        Append-CloudLog 'Iniciando instalacion/conexion con Google Drive (rclone)...'
+        $cb = { param($st,$pct,$det); $progCloud.Value = [Math]::Min($pct,100); Append-CloudLog "$st ($pct%): $det" }
+        & $respaldoScript -Accion ConectarDrive -OnProgress $cb | Out-Null
+        Refresh-CloudStatus
+        [System.Windows.Forms.MessageBox]::Show($form, 'Google Drive conectado correctamente a tu carpeta CERTIFICADOS PAPA.', 'Conectado', 'OK', 'Information') | Out-Null
+    } catch {
+        Append-CloudLog "ERROR: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "No se pudo conectar Drive:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnConnectDrive.Enabled = $true; $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
+$btnConfigMail.Add_Click({
+    if (Show-GmailConfigDialog) { Refresh-CloudStatus }
+})
+
+$btnTestMail.Add_Click({
+    $btnTestMail.Enabled = $false; $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    try {
+        Append-CloudLog 'Enviando correo de prueba a parra2002@gmail.com...'
+        & $respaldoScript -Accion ProbarCorreo -Destinatario 'parra2002@gmail.com' | Out-Null
+        Append-CloudLog 'Correo de prueba enviado correctamente a parra2002@gmail.com.'
+        [System.Windows.Forms.MessageBox]::Show($form, 'Correo de prueba enviado correctamente a parra2002@gmail.com. Revisa tu bandeja de entrada.', 'Correo Enviado', 'OK', 'Information') | Out-Null
+    } catch {
+        Append-CloudLog "ERROR correo: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "Error al enviar correo de prueba:`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnTestMail.Enabled = $true; $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
+$btnOpenBackups.Add_Click({
+    $bDir = Join-Path $tools 'respaldos'
+    if (-not (Test-Path -LiteralPath $bDir)) { New-Item -ItemType Directory -Path $bDir -Force | Out-Null }
+    Start-Process explorer.exe -ArgumentList "`"$bDir`""
+})
+
+$btnRunCloud.Add_Click({
+    if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
+        [System.Windows.Forms.MessageBox]::Show($form, 'Primero seleccione la carpeta de certificados.', 'Sin carpeta', 'OK', 'Warning') | Out-Null; return
+    }
+    $destMail = if ($rbToPapa.Checked) { 'fumiclean@gmail.com' } else { 'parra2002@gmail.com' }
+    $zipName = $txtZipName.Text.Trim()
+    if (-not $zipName) { $zipName = "$(Split-Path $script:raiz -Leaf) - $(Get-Date -Format 'yyyy-MM-dd').zip" }
+
+    $modoDesc = if ($chkSoloZip.Checked) {
+        "SOLO crear copia limpia y archivo .ZIP local ($zipName)."
+    } else {
+        "1. Crear copia limpia de: $(Split-Path $script:raiz -Leaf)`r`n2. Comprimir en: $zipName`r`n3. Subir a Google Drive (carpeta CERTIFICADOS PAPA)`r`n4. Enviar correo con enlace de descarga a: $destMail"
+    }
+    $ans = [System.Windows.Forms.MessageBox]::Show($form, "¿Confirmar proceso de respaldo?`r`n`r`n$modoDesc", 'Confirmar Respaldo y Envio', 'YesNo', 'Question')
+    if ($ans -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+    $btnRunCloud.Enabled = $false; $btnConnectDrive.Enabled = $false; $btnConfigMail.Enabled = $false
+    $form.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
+    $progCloud.Value = 0
+    $swCloud = [System.Diagnostics.Stopwatch]::StartNew()
+    Append-CloudLog "=== Iniciando respaldo ($zipName) -> Destinatario: $destMail ==="
+
+    try {
+        $cb = {
+            param($stage, $pct, $detail)
+            $progCloud.Value = [Math]::Min([Math]::Max($pct, 0), 100)
+            $elap = $swCloud.Elapsed.ToString('mm\:ss')
+            Append-CloudLog "[$stage $pct% | $elap] $detail"
+        }
+        $resumen = "$($kpi1.Val.Text) ($($kpi1.Sub.Text)) | $($kpi2.Val.Text) ($($kpi2.Sub.Text))"
+        $res = & $respaldoScript `
+            -Accion RespaldarYEnviar `
+            -Raiz $script:raiz `
+            -NombreZip $zipName `
+            -Destinatario $destMail `
+            -ResumenMes $resumen `
+            -SoloZip:($chkSoloZip.Checked) `
+            -ConservarZipLocal:($chkKeepLocalZip.Checked) `
+            -OnProgress $cb
+
+        $swCloud.Stop()
+        $durStr = Format-Duration $swCloud.Elapsed
+        $script:lastTimeText = $durStr
+        $kpi4.Val.Text = $durStr
+        Append-CloudLog "=== COMPLETADO en $durStr | ZIP: $($res.ZipSizeMB) MB | Link: $($res.DriveLink) ==="
+
+        $msgOk = "¡Respaldo completado con exito!`r`n`r`n- Archivo: $($res.ZipName) ($($res.ZipSizeMB) MB, $($res.TotalFiles) archivos)`r`n- Tiempo total: $durStr"
+        if ($res.DriveLink) { $msgOk += "`r`n- Enlace Drive: $($res.DriveLink)" }
+        if ($res.EmailSent) { $msgOk += "`r`n- Correo enviado a: $($res.Destinatario)" }
+        [System.Windows.Forms.MessageBox]::Show($form, $msgOk, 'Respaldo Completado', 'OK', 'Information') | Out-Null
+    } catch {
+        Append-CloudLog "ERROR: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show($form, "Error en el proceso:`r`n`r`n$($_.Exception.Message)", 'Error', 'OK', 'Error') | Out-Null
+    } finally {
+        $btnRunCloud.Enabled = $true; $btnConnectDrive.Enabled = $true; $btnConfigMail.Enabled = $true
+        $form.Cursor = [System.Windows.Forms.Cursors]::Default
+    }
+})
+
+# ==================== INICIALIZACION ====================
+Apply-Theme $script:darkMode
+Switch-View 'Certificados'
+
 $form.Add_Shown({
     try {
         $consolePtr = [Console.Win32]::GetConsoleWindow()
         if ($consolePtr -ne [IntPtr]::Zero) { [void][Console.Win32]::ShowWindow($consolePtr, 0) }
     } catch {}
     $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
-    $form.TopMost = $true
-    $form.Activate()
-    $form.TopMost = $false
+    $form.TopMost = $true; $form.Activate(); $form.TopMost = $false
     [System.Windows.Forms.Application]::DoEvents()
 
     if (-not $script:raiz -or -not (Test-Path -LiteralPath $script:raiz)) {
-        [System.Windows.Forms.MessageBox]::Show(
-            $form,
-            "Bienvenido al Generador de Certificados.`r`n`r`nPor favor seleccione en la siguiente ventana la carpeta donde tiene guardados sus certificados.",
-            'Seleccionar Carpeta de Certificados', 'OK', 'Information'
-        ) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($form, "Bienvenido.`r`nSeleccione la carpeta donde tiene guardados sus certificados.", 'Seleccionar Carpeta', 'OK', 'Information') | Out-Null
         $sel = Select-CertificatesFolder $proj
-        if ($sel) {
-            $script:raiz = $sel
-        } else {
-            $script:suppressEvents = $false
-            Set-IdleBanner "Sin carpeta seleccionada. Pulse 'Cambiar carpeta...' arriba a la derecha para elegir sus certificados."
-            return
-        }
+        if ($sel) { $script:raiz = $sel }
+        else { $script:suppressEvents = $false; Set-IdleBanner "Sin carpeta seleccionada. Use 'Cambiar Carpeta...' en la barra lateral."; return }
     }
-
     Select-DetectedMonthAndLoad $true
+    Refresh-CloudStatus
     $script:suppressEvents = $false
 })
 
