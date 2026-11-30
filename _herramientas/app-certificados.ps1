@@ -979,10 +979,17 @@ $viewCloud.Controls.Add($pnlRunBackup)
 
 $lblZipName = New-Object System.Windows.Forms.Label; $lblZipName.Text = 'Nombre del archivo .ZIP a crear y subir:'
 $lblZipName.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
-$lblZipName.Location = New-Object System.Drawing.Point(16, 16); $lblZipName.Size = New-Object System.Drawing.Size(340, 24); $pnlRunBackup.Controls.Add($lblZipName)
+$lblZipName.Location = New-Object System.Drawing.Point(16, 16); $lblZipName.Size = New-Object System.Drawing.Size(430, 24); $pnlRunBackup.Controls.Add($lblZipName)
 
-$txtZipName = New-Object System.Windows.Forms.TextBox; $txtZipName.Font = New-Object System.Drawing.Font('Segoe UI', 11.5, [System.Drawing.FontStyle]::Bold)
-$txtZipName.Location = New-Object System.Drawing.Point(16, 42); $txtZipName.Size = New-Object System.Drawing.Size(520, 32); $pnlRunBackup.Controls.Add($txtZipName)
+$txtZipName = New-Object System.Windows.Forms.TextBox; $txtZipName.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+$txtZipName.Location = New-Object System.Drawing.Point(16, 42); $txtZipName.Size = New-Object System.Drawing.Size(435, 32); $pnlRunBackup.Controls.Add($txtZipName)
+
+$lblEmailSubj = New-Object System.Windows.Forms.Label; $lblEmailSubj.Text = 'Asunto del correo:'
+$lblEmailSubj.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblEmailSubj.Location = New-Object System.Drawing.Point(466, 16); $lblEmailSubj.Size = New-Object System.Drawing.Size(455, 24); $pnlRunBackup.Controls.Add($lblEmailSubj)
+
+$txtEmailSubj = New-Object System.Windows.Forms.TextBox; $txtEmailSubj.Font = New-Object System.Drawing.Font('Segoe UI', 11)
+$txtEmailSubj.Location = New-Object System.Drawing.Point(466, 42); $txtEmailSubj.Size = New-Object System.Drawing.Size(459, 32); $pnlRunBackup.Controls.Add($txtEmailSubj)
 
 $lblDestSel = New-Object System.Windows.Forms.Label; $lblDestSel.Text = 'Destinatario del correo:'
 $lblDestSel.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
@@ -1174,9 +1181,12 @@ function Refresh-CloudStatus() {
         }
 
         $mOrig = [string]$cmbMes.SelectedItem; $aOrig = [int]$numAnio.Value
+        $leaf = if ($script:raiz) { Split-Path $script:raiz -Leaf } else { "CERTIFICADOS $mOrig $aOrig" }
         if (-not $txtZipName.Text.Trim()) {
-            $leaf = if ($script:raiz) { Split-Path $script:raiz -Leaf } else { "CERTIFICADOS $mOrig $aOrig" }
             $txtZipName.Text = "$leaf - $(Get-Date -Format 'yyyy-MM-dd').zip"
+        }
+        if (-not $txtEmailSubj.Text.Trim()) {
+            $txtEmailSubj.Text = "Certificados Mensuales - $leaf"
         }
     } catch {}
 }
@@ -1704,12 +1714,15 @@ $btnRunCloud.Add_Click({
             $elap = $swCloud.Elapsed.ToString('mm\:ss')
             Append-CloudLog "[$stage $pct% | $elap] $detail"
         }
+        $asuntoMail = $txtEmailSubj.Text.Trim()
+        if (-not $asuntoMail) { $asuntoMail = "Certificados Mensuales - $(Split-Path $script:raiz -Leaf)" }
         $resumen = "$($kpi1.Val.Text) ($($kpi1.Sub.Text)) | $($kpi2.Val.Text) ($($kpi2.Sub.Text))"
         $res = & $respaldoScript `
             -Accion RespaldarYEnviar `
             -Raiz $script:raiz `
             -NombreZip $zipName `
             -Destinatario $destMail `
+            -Asunto $asuntoMail `
             -ResumenMes $resumen `
             -SoloZip:($chkSoloZip.Checked) `
             -ConservarZipLocal:($chkKeepLocalZip.Checked) `

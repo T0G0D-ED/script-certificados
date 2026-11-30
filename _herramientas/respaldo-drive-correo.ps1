@@ -276,7 +276,7 @@ function Grant-PrivateDriveAccess([string]$accessToken, [string]$fileId, [string
 
 function Send-GmailApiMessage([string]$accessToken, [string]$to, [string]$subject, [string]$htmlBody, [string]$attachPath = '') {
     $subjB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($subject))
-    $encodedSubj = "=?UTF-8?B?$subjB64?="
+    $encodedSubj = '=?UTF-8?B?' + $subjB64 + '?='
     $htmlB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($htmlBody))
 
     $useAttach = $false
